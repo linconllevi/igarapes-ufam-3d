@@ -167,22 +167,66 @@ function applyLayer(name) {
 
 /* =================================================================== simulação de cheia */
 let water = null, floodLevel = 40, UFMASK = null, playing = null;
-const waterMat = new THREE.MeshPhongMaterial({ color: '#2a7fb3', specular: '#cfe9ff', shininess: 90, transparent: true, opacity: 0.78, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
-waterMat.onBeforeCompile = sh => {
-  sh.uniforms.uTime = waterUniforms.uTime;
-  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position.xz;');
-  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying vec2 vW;')
-    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-    vec2 q = vW * 0.08; float t = uTime * 0.6;
-    vec3 rip = vec3(sin(q.x * 3.1 + t) * 0.5 + sin(q.y * 2.3 - t * 1.3) * 0.5 + sin((q.x + q.y) * 5.7 + t * 1.7) * 0.25, 0.0,
-                    cos(q.y * 2.9 + t * 0.9) * 0.5 + cos(q.x * 2.1 - t * 1.1) * 0.5 + cos((q.x - q.y) * 6.1 - t * 1.5) * 0.25);
-    normal = normalize(normal + (viewMatrix * vec4(rip * 0.09, 0.0)).xyz);`);
-};
+const waterMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: {
+    uTime: { value: 0 }, uLevel: { value: 40 }, uExag: { value: 2.5 },
+    uSun: { value: new THREE.Vector3(-1400, 2600, -1100).normalize() },
+    uSky: { value: new THREE.Color('#bcd6e6') }, uZen: { value: new THREE.Color('#6fa3cf') },
+    uDeep: { value: new THREE.Color('#2b3a2c') }, uMid: { value: new THREE.Color('#5a5a3a') }, uShallow: { value: new THREE.Color('#7d7550') }
+  },
+  vertexShader: `
+    attribute float tz; varying float vTz; varying vec3 vWorld; varying vec2 vXZ;
+    void main(){ vTz = tz; vXZ = position.xz; vec4 w = modelMatrix * vec4(position,1.); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  fragmentShader: `
+    uniform float uTime, uLevel, uExag; uniform vec3 uSun, uSky, uZen, uDeep, uMid, uShallow;
+    varying float vTz; varying vec3 vWorld; varying vec2 vXZ;
+    float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+    float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
+      return mix(mix(h2(i), h2(i+vec2(1,0)), f.x), mix(h2(i+vec2(0,1)), h2(i+vec2(1,1)), f.x), f.y); }
+    float fbm(vec2 p){ float s = 0., a = .5; for(int i=0;i<4;i++){ s += a*n2(p); p = p*2.03 + vec2(1.7,9.2); a *= .5; } return s; }
+    void main(){
+      float depth = uLevel - vTz;                 // profundidade real (m)
+      if (depth <= 0.02) discard;
+      float t = uTime;
+      // ondulações em várias escalas (vento + correnteza)
+      vec2 p = vXZ * 0.045;
+      float e = 0.6;
+      float hC = fbm(p + vec2(t*0.05, t*0.03)) + 0.5*fbm(p*3.1 - vec2(t*0.11, -t*0.07));
+      float hX = fbm(p + vec2(e*0.045,0.) + vec2(t*0.05, t*0.03)) + 0.5*fbm((p + vec2(e*0.045,0.))*3.1 - vec2(t*0.11, -t*0.07));
+      float hZ = fbm(p + vec2(0.,e*0.045) + vec2(t*0.05, t*0.03)) + 0.5*fbm((p + vec2(0.,e*0.045))*3.1 - vec2(t*0.11, -t*0.07));
+      vec3 N = normalize(vec3((hC-hX)*2.2, 1.0, (hC-hZ)*2.2));
+      vec3 V = normalize(cameraPosition - vWorld);
+      // cor da água de cheia amazônica: barrenta no raso, escura no fundo
+      float dN = clamp(depth / 6.0, 0., 1.);
+      vec3 body = mix(uShallow, uMid, smoothstep(0., .25, dN));
+      body = mix(body, uDeep, smoothstep(.25, 1., dN));
+      body *= 0.9 + 0.2 * fbm(vXZ * 0.02 + t*0.01);           // manchas de sedimento
+      // reflexo do céu (Fresnel) e brilho do sol
+      float fres = 0.04 + 0.96 * pow(1. - max(dot(N, V), 0.), 5.);
+      vec3 R = reflect(-V, N);
+      vec3 sky = mix(uSky, uZen, clamp(R.y, 0., 1.));
+      vec3 col = mix(body, sky, fres * 0.85);
+      float spec = pow(max(dot(R, uSun), 0.), 180.) * 2.2 + pow(max(dot(R, uSun), 0.), 24.) * 0.15;
+      col += vec3(1., .96, .86) * spec;
+      // espuma e detritos na beira d'água
+      float shore = 1. - smoothstep(0.04, 0.3, depth);
+      float foam = shore * smoothstep(.45, .75, fbm(vXZ * 0.35 + vec2(t*0.2, -t*0.15)));
+      col = mix(col, vec3(.8, .78, .7), foam * .45);
+      float alpha = mix(0.55, 0.93, smoothstep(0., 2.5, depth));
+      alpha = max(alpha, fres);
+      alpha *= smoothstep(0.02, 0.25, depth);
+      gl_FragColor = vec4(col, alpha);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+});
 function buildWater(pos, index) {
   const p = new Float32Array(pos.length);
   for (let i = 0; i < pos.length; i += 3) { p[i] = pos[i]; p[i + 1] = 0; p[i + 2] = pos[i + 2]; }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setIndex(new THREE.BufferAttribute(index, 1));
-  g.computeVertexNormals(); g.computeBoundingSphere();
+  const tz = new Float32Array(pos.length / 3); for (let i = 0; i < tz.length; i++) tz[i] = pos[i * 3 + 1] + ZB;
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('tz', new THREE.BufferAttribute(tz, 1)); g.setIndex(new THREE.BufferAttribute(index, 1));
+  g.computeBoundingSphere();
   water = new THREE.Mesh(g, waterMat); water.visible = false; water.renderOrder = 3; scene.add(water);
 }
 function buildUfamMask() {
@@ -195,7 +239,7 @@ function buildUfamMask() {
 }
 function setFlood(level) {
   floodLevel = level;
-  if (water) water.position.y = (level - ZB) * EXAG;
+  if (water) water.position.y = (level - ZB) * EXAG; waterMat.uniforms.uLevel.value = level;
   $('#floodVal').textContent = fmt(level, 1) + ' m';
   if (!UFMASK) return;
   const { W, H, R, L, T, B } = META, cell = ((R - L) / W) * ((T - B) / H);
@@ -207,7 +251,7 @@ function setFlood(level) {
     <div class="fi"><b>${fmt(wet / tot * 100, 0)}%</b><span>do campus sob a água</span></div>
     <div class="fi"><b>${lam > 0 ? fmt(lam, 1) + ' m' : '—'}</b><span>de lâmina sobre a foz do Chefe</span></div>`;
 }
-function toggleFlood(on) { water.visible = on; $('#floodBox').classList.toggle('on', on); if (on) setFlood(floodLevel); }
+function toggleFlood(on) { water.visible = on; for (const st of streams) st.water.forEach((m, i) => { if (i % 2 === 1) m.visible = !on && $('#tStreams').checked; }); $('#floodBox').classList.toggle('on', on); if (on) setFlood(floodLevel); }
 function playFlood() {
   if (playing) { cancelAnimationFrame(playing); playing = null; $('#floodPlay').textContent = '▶ Animar a subida'; return; }
   $('#tFlood').checked = true; toggleFlood(true);
@@ -614,7 +658,7 @@ function flyToStream(g) {
   flyTo(toScene(cx, cy, heightAt(cx, cy)), Math.max(x1 - x0, y1 - y0, 120) * 1.2 + 170, null, 0.92);
 }
 let UC = [0, 0];
-const HOME = () => { const off = innerWidth > 760 ? -260 : 0; flyTo(toScene(UC[0] + off, UC[1] - 150, 45), innerWidth > 760 ? 3300 : 4300, Math.PI * 0.9, 0.86); };
+const HOME = () => { const off = innerWidth > 760 ? -260 : 0; flyTo(toScene(UC[0] + off, UC[1] + 150, 45), innerWidth > 760 ? 3300 : 4300, 0, 0.86); };
 
 /* =================================================================== cartão */
 const card = $('#card'), cardBody = $('#cardBody');
@@ -748,12 +792,14 @@ function setExag(v) {
 }
 
 /* =================================================================== laço */
-const clock = new THREE.Clock();
+const clock = new THREE.Clock(), compass = $('#compassRose');
+$('#compass').onclick = () => { const t = controls.target.clone(), d = camera.position.distanceTo(t); flyTo(t, d, 0, controls.getPolarAngle()); };
 function loop(now) {
   requestAnimationFrame(loop);
-  waterUniforms.uTime.value = clock.getElapsedTime();
+  waterUniforms.uTime.value = clock.getElapsedTime(); waterMat.uniforms.uTime.value = waterUniforms.uTime.value;
   if (tween) tween(now);
   controls.update();
+  compass.style.transform = `rotate(${controls.getAzimuthalAngle()}rad)`;
   renderer.render(scene, camera);
   updateLabels();
 }
@@ -774,7 +820,7 @@ addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; cam
     const [treesBuf, data, lin] = await Promise.all([fetch('data/trees.bin').then(r => r.arrayBuffer()), fetch('data/igarapes.json').then(r => r.json()), fetch('data/linhas.json').then(r => r.json())]);
     DATA = data; LINES = lin;
     { let sx = 0, sy = 0, n = 0; for (const part of lin.ufam) for (const p of part) { sx += p[0]; sy += p[1]; n++; } UC = [sx / n, sy / n]; }
-    camera.position.set(2600, 2400, 2600); controls.target.set(150, 0, 150);
+    camera.position.set(0, 2600, 3600); controls.target.set(0, 0, 0);
     await new Promise(r => setTimeout(r, 20));
     buildTrees(treesBuf);
     step(88, 'Traçando os igarapés');
