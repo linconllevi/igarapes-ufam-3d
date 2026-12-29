@@ -588,7 +588,7 @@ const thumb = src => src.replace(/\.jpg$/, '_t.jpg');
 function openStreamCard(g) {
   const main = g.tipo === 'principal';
   const kick = main ? `Igarapé de ${g.ordem}ª ordem` : `Drenagem de ${g.ordem}ª ordem`;
-  const destino = g.afluente_de ? `Afluente do ${g.afluente_de}` : 'Segue para o Igarapé do Quarenta';
+  const destino = g.destino || (g.afluente_de ? `Afluente do ${g.afluente_de}` : 'Segue para o Igarapé do Quarenta');
   const trecho = g.comprimento_ufam < g.comprimento - 5 ? `${fmt(g.comprimento)} m no percurso total` : 'Inteiramente dentro da UFAM';
   const larg = g.largura_min != null ? `<div class="stat"><div class="k">Largura (campo)</div><div class="v">${fmt(g.largura_min)}–${fmt(g.largura_max)}<small>cm</small></div><div class="n">Estação seca</div></div>
       <div class="stat"><div class="k">Profundidade (campo)</div><div class="v">${fmt(g.prof_min, g.prof_min % 1 ? 1 : 0)}–${fmt(g.prof_max, g.prof_max % 1 ? 1 : 0)}<small>cm</small></div><div class="n">Lâmina d'água</div></div>` : '';
