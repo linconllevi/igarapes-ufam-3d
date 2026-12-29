@@ -109,6 +109,7 @@ function buildTerrain(tp) {
   full.setIndex(new THREE.BufferAttribute(new Uint32Array(idxs.flat()), 1));
   full.computeVertexNormals();
   const posA = full.attributes.position, nrmA = full.attributes.normal, uvA = new THREE.BufferAttribute(uv, 2);
+  buildWater(pos, full.index.array);
   terrainGroup = new THREE.Group(); terrainGroup.scale.y = EXAG; scene.add(terrainGroup);
   for (let cj = 0; cj < NY; cj++) for (let ci = 0; ci < NX; ci++) {
     const g = new THREE.BufferGeometry();
@@ -162,6 +163,62 @@ function applyLayer(name) {
     if (!matCache[key]) matCache[key] = name === 'sat' ? new THREE.MeshLambertMaterial({ map: texs[cj * META.NX + ci] }) : new THREE.MeshBasicMaterial({ map: texs[cj * META.NX + ci] });
     m.material = matCache[key];
   });
+}
+
+/* =================================================================== simulação de cheia */
+let water = null, floodLevel = 40, UFMASK = null, playing = null;
+const waterMat = new THREE.MeshPhongMaterial({ color: '#2a7fb3', specular: '#cfe9ff', shininess: 90, transparent: true, opacity: 0.78, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+waterMat.onBeforeCompile = sh => {
+  sh.uniforms.uTime = waterUniforms.uTime;
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = position.xz;');
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime; varying vec2 vW;')
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+    vec2 q = vW * 0.08; float t = uTime * 0.6;
+    vec3 rip = vec3(sin(q.x * 3.1 + t) * 0.5 + sin(q.y * 2.3 - t * 1.3) * 0.5 + sin((q.x + q.y) * 5.7 + t * 1.7) * 0.25, 0.0,
+                    cos(q.y * 2.9 + t * 0.9) * 0.5 + cos(q.x * 2.1 - t * 1.1) * 0.5 + cos((q.x - q.y) * 6.1 - t * 1.5) * 0.25);
+    normal = normalize(normal + (viewMatrix * vec4(rip * 0.09, 0.0)).xyz);`);
+};
+function buildWater(pos, index) {
+  const p = new Float32Array(pos.length);
+  for (let i = 0; i < pos.length; i += 3) { p[i] = pos[i]; p[i + 1] = 0; p[i + 2] = pos[i + 2]; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setIndex(new THREE.BufferAttribute(index, 1));
+  g.computeVertexNormals(); g.computeBoundingSphere();
+  water = new THREE.Mesh(g, waterMat); water.visible = false; water.renderOrder = 3; scene.add(water);
+}
+function buildUfamMask() {
+  const { W, H, L, R, B, T, CX, CY } = META;
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.beginPath();
+  for (const part of LINES.ufam) part.forEach((p, i) => { const px = (p[0] + CX - L) / (R - L) * W, py = (T - (p[1] + CY)) / (T - B) * H; i ? x.lineTo(px, py) : x.moveTo(px, py); });
+  x.fill(); const d = x.getImageData(0, 0, W, H).data; UFMASK = new Uint8Array(W * H);
+  for (let k = 0; k < W * H; k++) UFMASK[k] = d[k * 4] > 127 ? 1 : 0;
+}
+function setFlood(level) {
+  floodLevel = level;
+  if (water) water.position.y = (level - ZB) * EXAG;
+  $('#floodVal').textContent = fmt(level, 1) + ' m';
+  if (!UFMASK) return;
+  const { W, H, R, L, T, B } = META, cell = ((R - L) / W) * ((T - B) / H);
+  let wet = 0, tot = 0;
+  for (let k = 0; k < W * H; k++) if (UFMASK[k]) { tot++; if (Z[k] < level) wet++; }
+  const chefe = DATA.igarapes.find(g => g.nome === 'Igarapé Chefe');
+  const lam = level - chefe.cota_foz;
+  $('#floodInfo').innerHTML = `<div class="fi"><b>${fmt(wet * cell / 1e6, 2)} km²</b><span>área alagada na UFAM</span></div>
+    <div class="fi"><b>${fmt(wet / tot * 100, 0)}%</b><span>do campus sob a água</span></div>
+    <div class="fi"><b>${lam > 0 ? fmt(lam, 1) + ' m' : '—'}</b><span>de lâmina sobre a foz do Chefe</span></div>`;
+}
+function toggleFlood(on) { water.visible = on; $('#floodBox').classList.toggle('on', on); if (on) setFlood(floodLevel); }
+function playFlood() {
+  if (playing) { cancelAnimationFrame(playing); playing = null; $('#floodPlay').textContent = '▶ Animar a subida'; return; }
+  $('#tFlood').checked = true; toggleFlood(true);
+  const z0 = 33, z1 = +$('#flood').max, t0 = performance.now(), dur = 14000;
+  $('#floodPlay').textContent = '■ Parar';
+  const stepF = now => {
+    const k = Math.min(1, (now - t0) / dur), z = z0 + (z1 - z0) * k;
+    $('#flood').value = z; setFlood(z);
+    if (k < 1) playing = requestAnimationFrame(stepF); else { playing = null; $('#floodPlay').textContent = '▶ Animar a subida'; }
+  };
+  playing = requestAnimationFrame(stepF);
 }
 
 /* =================================================================== árvores */
@@ -565,6 +622,9 @@ function select(id) {
   const g = DATA.igarapes.find(x => x.id === id); if (!g) return;
   selected = id; applyStreamState(); openStreamCard(g); flyToStream(g);
   $('#hint').classList.add('gone');
+  $('#tFlood').onchange = e => toggleFlood(e.target.checked);
+  $('#flood').oninput = e => { if (!$('#tFlood').checked) { $('#tFlood').checked = true; toggleFlood(true); } setFlood(+e.target.value); };
+  $('#floodPlay').onclick = playFlood;
   if (isMobile) $('#side').classList.add('closed');
 }
 function closeCard() { card.classList.remove('open'); card.setAttribute('aria-hidden', 'true'); selected = null; applyStreamState(); }
@@ -675,11 +735,14 @@ function bindUI() {
   $('#aboutBtn').onclick = () => $('#about').classList.add('open');
   $('#aboutClose').onclick = () => $('#about').classList.remove('open');
   $('#about').onclick = e => { if (e.target.id === 'about') $('#about').classList.remove('open'); };
+  $('#tFlood').onchange = e => toggleFlood(e.target.checked);
+  $('#flood').oninput = e => { if (!$('#tFlood').checked) { $('#tFlood').checked = true; toggleFlood(true); } setFlood(+e.target.value); };
+  $('#floodPlay').onclick = playFlood;
   if (isMobile) $('#side').classList.add('closed');
 }
 function setExag(v) {
   const k = v / EXAG; EXAG = v;
-  terrainGroup.scale.y = EXAG; plate.position.y = -8 * EXAG - 1;
+  terrainGroup.scale.y = EXAG; plate.position.y = -8 * EXAG - 1; if (water) water.position.y = (floodLevel - ZB) * EXAG;
   controls.target.y *= k; camera.position.y *= k;
   placeTrees(true); buildStreams(); buildLines();
 }
@@ -715,7 +778,7 @@ addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; cam
     await new Promise(r => setTimeout(r, 20));
     buildTrees(treesBuf);
     step(88, 'Traçando os igarapés');
-    buildStreams(); buildLines(); buildLabels(); buildList(); bindUI();
+    buildStreams(); buildLines(); buildLabels(); buildList(); bindUI(); buildUfamMask(); setFlood(floodLevel);
     $('#legend').innerHTML = LEG.sat();
     step(100, 'Pronto');
     requestAnimationFrame(loop);

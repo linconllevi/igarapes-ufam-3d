@@ -9,6 +9,7 @@ Ambiente 3D interativo e didático da floresta do campus Senador Arthur Virgíli
 - Clicar em cada igarapé e ver extensão, sinuosidade, cotas da nascente e da foz, declividade, largura e profundidade medidas em campo, substrato do leito, perfil longitudinal e fotos.
 - Ver as 17 nascentes e ler a origem do nome de cada igarapé.
 - Trocar a base: imagem de satélite, relevo (hipsometria + curvas de nível), solos e zonas homólogas.
+- Simular uma cheia, regulando o nível da água e vendo a área alagada.
 - Ajustar o exagero vertical e a densidade das árvores (use `?arvores=0` a `3` na URL para fixar a densidade).
 
 ## Dados e fontes

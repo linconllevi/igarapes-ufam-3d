@@ -68,6 +68,17 @@
         <input type="range" id="dens" min="0" max="3" step="1" value="3">
       </div>
     </section>
+    <section>
+      <h2>Simulação de cheia</h2>
+      <label class="tog"><input type="checkbox" id="tFlood"> Mostrar a água</label>
+      <div class="slider">
+        <div class="slider-head"><span>Nível da água (cota)</span><b id="floodVal">40,0 m</b></div>
+        <input type="range" id="flood" min="30" max="70" step="0.25" value="40">
+      </div>
+      <div id="floodBox" class="flood-box"><div id="floodInfo" class="flood-info"></div>
+      <p class="flood-note">Modelo simplificado: a água sobe por igual a partir dos fundos de vale até a cota escolhida, sem considerar chuva, vazão ou drenagem urbana.</p></div>
+      <button class="fly" id="floodPlay">▶ Animar a subida</button>
+    </section>
     <div id="layerLoad" class="layer-load"><span>Carregando camada…</span><div class="bar"><div id="layerLoadBar"></div></div></div>
     <div id="legend" class="legend"></div>
     <button id="aboutBtn" class="link-btn">Sobre o projeto, dados e fontes</button>
