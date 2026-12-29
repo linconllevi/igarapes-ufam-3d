@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Igarapés da UFAM — Modelo 3D interativo</title>
+<meta name="claude:search" content="Modelo 3D interativo do relevo real de um campus florestal urbano, com árvores em 3D e igarapés animados. Clique em cada igarapé para ver a origem do nome, extensão, sinuosidade, largura, substrato, perfil e fotos de campo. Camadas de satélite, relevo, solos e zonas homólogas. Semelhante a um globo 3D estilo Google Earth.">
+<meta name="description" content="Explore em 3D o relevo real (MDE 1 m) do campus da UFAM, em Manaus, e conheça cada igarapé: extensão, sinuosidade, largura, substrato, a origem do nome e fotos de campo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three.module.js",
+  "three/addons/": "./lib/addons/"
+} }
+</script>
+</head>
+<body>
+<div id="scene"></div>
+<div id="labels"></div>
+
+<div id="loading">
+  <div class="load-card">
+    <div class="load-title">Igarapés da UFAM</div>
+    <div class="load-sub">Carregando o relevo, a floresta e os igarapés…</div>
+    <div class="bar"><div id="loadbar"></div></div>
+    <div id="loadstep" class="load-step">Preparando</div>
+  </div>
+</div>
+
+<header id="brand">
+  <div class="brand-kicker">Modelo 3D interativo · MDE 1 m</div>
+  <h1>Igarapés da UFAM</h1>
+  <p>Floresta do campus Senador Arthur Virgílio Filho · Manaus, AM</p>
+</header>
+
+<aside id="side" class="glass">
+  <button id="sideToggle" class="side-toggle" aria-label="Mostrar ou ocultar painel">☰</button>
+  <div class="side-body">
+    <section>
+      <h2>Igarapés</h2>
+      <ul id="streamList" class="stream-list"></ul>
+      <details class="minor">
+        <summary>Afluentes e drenagens sem nome <span id="minorCount"></span></summary>
+        <ul id="minorList" class="stream-list small"></ul>
+      </details>
+    </section>
+    <section>
+      <h2>Camadas</h2>
+      <div class="seg" id="baseSeg">
+        <button data-base="sat" class="on">Satélite</button>
+        <button data-base="hip">Relevo</button>
+        <button data-base="solos">Solos</button>
+        <button data-base="zonas">Zonas</button>
+      </div>
+      <label class="tog"><input type="checkbox" id="tTrees" checked> Árvores 3D</label>
+      <label class="tog"><input type="checkbox" id="tStreams" checked> Igarapés</label>
+      <label class="tog"><input type="checkbox" id="tNasc" checked> Nascentes</label>
+            <label class="tog"><input type="checkbox" id="tUfam" checked> Limite da UFAM</label>
+      <label class="tog"><input type="checkbox" id="tTrilha"> Trilha e vias</label>
+      <div class="slider">
+        <div class="slider-head"><span>Exagero vertical</span><b id="exagVal">2,5×</b></div>
+        <input type="range" id="exag" min="1" max="6" step="0.5" value="2.5">
+      </div>
+      <div class="slider">
+        <div class="slider-head"><span>Densidade das árvores</span><b id="densVal">Máxima</b></div>
+        <input type="range" id="dens" min="0" max="3" step="1" value="3">
+      </div>
+    </section>
+    <div id="layerLoad" class="layer-load"><span>Carregando camada…</span><div class="bar"><div id="layerLoadBar"></div></div></div>
+    <div id="legend" class="legend"></div>
+    <button id="aboutBtn" class="link-btn">Sobre o projeto, dados e fontes</button>
+  </div>
+</aside>
+
+<div id="hint" class="hint glass">Arraste para girar · Botão direito/dois dedos para mover · Role para aproximar · <b>Clique em um igarapé</b></div>
+<div id="hover" class="hover"></div>
+
+<aside id="card" class="card glass" aria-hidden="true">
+  <button class="close" id="cardClose" aria-label="Fechar">✕</button>
+  <div id="cardBody"></div>
+</aside>
+
+<div id="lightbox" class="lightbox" aria-hidden="true">
+  <button class="close" id="lbClose" aria-label="Fechar">✕</button>
+  <button class="nav prev" id="lbPrev" aria-label="Anterior">‹</button>
+  <figure><img id="lbImg" alt=""><figcaption id="lbCap"></figcaption></figure>
+  <button class="nav next" id="lbNext" aria-label="Próxima">›</button>
+</div>
+
+<div id="about" class="modal" aria-hidden="true">
+  <div class="modal-card glass">
+    <button class="close" id="aboutClose" aria-label="Fechar">✕</button>
+    <h2>Sobre este modelo</h2>
+    <p>O campus da UFAM abriga um dos maiores fragmentos florestais urbanos do Brasil. Dentro dele, <b>17 nascentes</b> formam uma rede de igarapés de 1ª e 2ª ordem que escoa majoritariamente para o <b>Igarapé do Quarenta</b>. O platô central, entre 75 e 90 m, separa as sub-bacias do Quarenta, ao sul, e do Mindu, ao norte.</p>
+    <h3>Como foi feito</h3>
+    <ul>
+      <li><b>Relevo:</b> Modelo Digital de Elevação de 1 m. A malha 3D usa células de 4 m, e as camadas de relevo, solos e zonas foram geradas a 0,75 m a partir do MDE original.</li>
+      <li><b>Igarapés:</b> rede de drenagem do mapa do autor, com cada trecho ajustado ao fundo do vale (talvegue) no MDE de 1 m. Extensão, sinuosidade, cotas e declividade foram calculadas sobre esse traçado.</li>
+      <li><b>Medidas de campo:</b> largura, profundidade e substrato levantados na estação seca de 2019 (PIBIC).</li>
+      <li><b>Floresta 3D:</b> cada árvore corresponde a uma copa identificada na imagem de satélite, com a cor da própria copa. As palmeiras (açaizais e buritis) ficam nos baixios úmidos junto aos igarapés, as embaúbas nas bordas da mata e as emergentes onde as copas são maiores.</li>
+      <li><b>Solos</b> (Latossolo, Argissolo e Neossolo Quartzarênico) e <b>Zonas Homólogas</b> (platô, encostas e planície aluvial) dos levantamentos do autor.</li>
+    </ul>
+    <h3>Fauna dos igarapés</h3>
+    <p>Os igarapés da UFAM abrigam duas espécies de jacarés (<i>Paleosuchus trigonatus</i> e <i>Caiman crocodilus</i>), dois quelônios (<i>Rhinoclemmys punctularia</i> e <i>Rhinemys rufipes</i>) e peixes como a traíra (<i>Hoplias malabaricus</i>).</p>
+    <h3>Fontes</h3>
+    <ul class="refs">
+      <li>SILVA, L. L. C. Relatório Final PIBIC 2019–2020, UFAM.</li>
+      <li>SILVA, L. L. C. Trabalho Final de Graduação em Geologia, UFAM, 2024.</li>
+      <li>Capítulo do e-book PPGGEO/UFAM sobre a rede de drenagem da UFAM.</li>
+      <li>MARCON, J. L. et al. Biodiversidade fragmentada na floresta do campus da UFAM. In: <i>Biodiversidade Amazônica</i>. EDUA, 2012. Cap. 14.</li>
+      <li>Imagem de satélite: Google Earth.</li>
+    </ul>
+    <p class="credit">Elaboração: <b>Linconl Levi Cabral da Silva</b>, geólogo (UFAM).</p>
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

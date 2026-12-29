@@ -1,0 +1,727 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/OrbitControls.js';
+
+/* =================================================================== utilidades */
+const $ = s => document.querySelector(s);
+const fmt = (n, d = 0) => Number(n).toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isMobile = matchMedia('(max-width:760px)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
+const ZB = 25;                 // cota de referência da cena (m)
+let EXAG = 2.5;
+const step = (p, t) => { $('#loadbar').style.width = p + '%'; $('#loadstep').textContent = t; };
+const rand = (s => () => (s = (s * 16807) % 2147483647) / 2147483647)(12345);
+
+async function loadBitmap(url, half = false) {
+  const blob = await (await fetch(url)).blob();
+  const opt = { colorSpaceConversion: 'none', premultiplyAlpha: 'none', imageOrientation: 'flipY' };
+  if (half) { const b0 = await createImageBitmap(blob); opt.resizeWidth = Math.round(b0.width / 2); opt.resizeHeight = Math.round(b0.height / 2); opt.resizeQuality = 'high'; b0.close?.(); }
+  return createImageBitmap(blob, opt);
+}
+async function loadRaw(url) {
+  const blob = await (await fetch(url)).blob();
+  const bmp = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+  return { data: x.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height };
+}
+
+/* =================================================================== cena */
+const renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, isMobile ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+$('#scene').appendChild(renderer.domElement);
+const MAXANI = renderer.capabilities.getMaxAnisotropy();
+
+const scene = new THREE.Scene();
+const SKY = new THREE.Color('#c4dbe6');
+scene.background = SKY;
+scene.fog = new THREE.Fog(SKY, 4000, 11000);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 1.5, 25000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.maxPolarAngle = Math.PI * 0.475; controls.minDistance = 25; controls.maxDistance = 8000;
+controls.screenSpacePanning = false;
+
+scene.add(new THREE.HemisphereLight('#e4f1ff', '#4a5a34', 1.35));
+const sun = new THREE.DirectionalLight('#fff1d6', 2.1); sun.position.set(-1400, 2600, -1100); scene.add(sun);
+{
+  const m = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { top: { value: new THREE.Color('#5a9bd6') }, bot: { value: SKY } },
+    vertexShader: 'varying vec3 p; void main(){ p=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: 'uniform vec3 top; uniform vec3 bot; varying vec3 p; void main(){ gl_FragColor=vec4(mix(bot,top,smoothstep(-0.02,0.45,p.y)),1.); }'
+  });
+  scene.add(new THREE.Mesh(new THREE.SphereGeometry(18000, 32, 16), m));
+}
+
+/* =================================================================== relevo */
+let META, Z;
+const toScene = (x, y, z, lift = 0) => new THREE.Vector3(x, (z - ZB) * EXAG + lift, -y);
+function heightAt(x, y) {
+  const { W, H, L, R, B, T, CX, CY } = META;
+  const gx = (x + CX - L) / ((R - L) / W) - 0.5, gy = (T - (y + CY)) / ((T - B) / H) - 0.5;
+  const i = Math.max(0, Math.min(W - 2, Math.floor(gx))), j = Math.max(0, Math.min(H - 2, Math.floor(gy)));
+  const fx = Math.min(1, Math.max(0, gx - i)), fy = Math.min(1, Math.max(0, gy - j)), k = j * W + i;
+  return (Z[k] * (1 - fx) + Z[k + 1] * fx) * (1 - fy) + (Z[k + W] * (1 - fx) + Z[k + W + 1] * fx) * fy;
+}
+let terrainGroup, chunks = [], skirt, plate;
+const LAYERS = { sat: null, hip: null, solos: null, zonas: null };
+let currentBase = 'sat';
+
+function buildTerrain(tp) {
+  const { W, H, L, R, B, T, CX, CY, zscale, zoff, NX, NY } = META;
+  const dx = (R - L) / W, dy = (T - B) / H;
+  Z = new Float32Array(W * H); const VALID = new Uint8Array(W * H);
+  for (let k = 0; k < W * H; k++) {
+    VALID[k] = tp.data[k * 4 + 2] > 127 ? 1 : 0;
+    Z[k] = VALID[k] ? (tp.data[k * 4] * 256 + tp.data[k * 4 + 1]) / zscale + zoff : NaN;
+  }
+  for (let pass = 0; pass < 8; pass++) for (let k = 0; k < W * H; k++) {
+    if (Z[k] === Z[k]) continue; let s = 0, n = 0;
+    for (const o of [-1, 1, -W, W]) { const v = Z[k + o]; if (v === v && v !== undefined) { s += v; n++; } }
+    if (n) Z[k] = s / n;
+  }
+  for (let k = 0; k < W * H; k++) if (Z[k] !== Z[k]) Z[k] = META.zmin;
+
+  const pos = new Float32Array(W * H * 3), uv = new Float32Array(W * H * 2);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const k = j * W + i, x = L + (i + 0.5) * dx - CX, y = T - (j + 0.5) * dy - CY;
+    pos[k * 3] = x; pos[k * 3 + 1] = Z[k] - ZB; pos[k * 3 + 2] = -y;
+    uv[k * 2] = (i + 0.5) / W; uv[k * 2 + 1] = 1 - (j + 0.5) / H;
+  }
+  const idxs = Array.from({ length: NX * NY }, () => []);
+  const push = (a, b, c) => {
+    const cxp = (pos[a * 3] + pos[b * 3] + pos[c * 3]) / 3 + CX - L, cyp = T - (CY - (pos[a * 3 + 2] + pos[b * 3 + 2] + pos[c * 3 + 2]) / 3);
+    const ci = Math.min(NX - 1, Math.max(0, Math.floor(cxp / (R - L) * NX))), cj = Math.min(NY - 1, Math.max(0, Math.floor(cyp / (T - B) * NY)));
+    idxs[cj * NX + ci].push(a, b, c);
+  };
+  for (let j = 0; j < H - 1; j++) for (let i = 0; i < W - 1; i++) {
+    const a = j * W + i, b = a + 1, c = a + W, d = c + 1, n = VALID[a] + VALID[b] + VALID[c] + VALID[d];
+    if (n === 4) { push(a, c, b); push(b, c, d); }
+    else if (n === 3) { if (!VALID[a]) push(b, c, d); else if (!VALID[b]) push(a, c, d); else if (!VALID[c]) push(a, d, b); else push(a, c, b); }
+  }
+  // normais calculadas na grade inteira (sem costuras entre blocos)
+  const full = new THREE.BufferGeometry();
+  full.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  full.setIndex(new THREE.BufferAttribute(new Uint32Array(idxs.flat()), 1));
+  full.computeVertexNormals();
+  const posA = full.attributes.position, nrmA = full.attributes.normal, uvA = new THREE.BufferAttribute(uv, 2);
+  terrainGroup = new THREE.Group(); terrainGroup.scale.y = EXAG; scene.add(terrainGroup);
+  for (let cj = 0; cj < NY; cj++) for (let ci = 0; ci < NX; ci++) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', posA); g.setAttribute('normal', nrmA); g.setAttribute('uv', uvA);
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(idxs[cj * NX + ci]), 1));
+    g.computeBoundingSphere();
+    const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: '#7b8f73' }));
+    mesh.userData = { ci, cj }; terrainGroup.add(mesh); chunks.push(mesh);
+  }
+  // laterais do bloco
+  const edges = [], cnt = new Map(), ind = full.index.array;
+  for (let t = 0; t < ind.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = ind[t + e], b = ind[t + (e + 1) % 3], key = a < b ? a * 4194304 + b : b * 4194304 + a;
+    const v = cnt.get(key); if (v) v[2]++; else cnt.set(key, [a, b, 1]);
+  }
+  for (const v of cnt.values()) if (v[2] === 1) edges.push(v);
+  const sp = new Float32Array(edges.length * 18);
+  edges.forEach(([a, b], n) => {
+    const base = -8;
+    sp.set([pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2], pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2], pos[a * 3], base, pos[a * 3 + 2],
+      pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2], pos[b * 3], base, pos[b * 3 + 2], pos[a * 3], base, pos[a * 3 + 2]], n * 18);
+  });
+  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+  skirt = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({ color: '#4d3d2c', side: THREE.DoubleSide }));
+  terrainGroup.add(skirt);
+  plate = new THREE.Mesh(new THREE.PlaneGeometry(R - L + 800, T - B + 800), new THREE.MeshBasicMaterial({ color: '#8a9a90' }));
+  plate.rotation.x = -Math.PI / 2; plate.position.y = -8 * EXAG - 1; scene.add(plate);
+}
+
+async function loadLayer(name, onProgress) {
+  if (LAYERS[name]) return LAYERS[name];
+  const { NX, NY } = META, list = [];
+  let done = 0;
+  await Promise.all(chunks.map(async m => {
+    const { ci, cj } = m.userData;
+    const bmp = await loadBitmap(`data/tex/${name}_${ci}_${cj}.jpg`, isMobile);
+    const t = new THREE.Texture(bmp);
+    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = MAXANI; t.flipY = false;
+    t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+    t.repeat.set(NX, NY); t.offset.set(-ci, -(NY - 1 - cj));
+    t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true;
+    list[cj * NX + ci] = t; onProgress && onProgress(++done / chunks.length);
+  }));
+  LAYERS[name] = list; return list;
+}
+const matCache = {};
+function applyLayer(name) {
+  const texs = LAYERS[name];
+  chunks.forEach(m => {
+    const { ci, cj } = m.userData, key = name + ci + cj;
+    if (!matCache[key]) matCache[key] = name === 'sat' ? new THREE.MeshLambertMaterial({ map: texs[cj * META.NX + ci] }) : new THREE.MeshBasicMaterial({ map: texs[cj * META.NX + ci] });
+    m.material = matCache[key];
+  });
+}
+
+/* =================================================================== árvores */
+// tipos: 0 copa arredondada · 1 copa alta · 2 copa em cachos · 3 emergente · 4 embaúba · 5 açaizeiro (touceira) · 6 buriti · 7 palmeira solitária
+let TREES = null, NT = 0;
+const DENS = [0.25, 0.5, 0.75, 1], DENS_LBL = ['Baixa', 'Média', 'Alta', 'Máxima'];
+const _q = new URLSearchParams(location.search).get('arvores');
+let density = _q != null ? Math.max(0, Math.min(3, +_q)) : (isMobile ? 1 : 3);
+const NEAR = isMobile ? 380 : 650, CLOSE2 = (isMobile ? 120 : 240) ** 2;
+
+function finalize(parts) {
+  // une geometrias simples (position, normal, color)
+  let n = 0; for (const g of parts) n += g.attributes.position.count;
+  const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3); let o = 0;
+  for (const g of parts) {
+    const gi = g.index ? g.toNonIndexed() : g;
+    pos.set(gi.attributes.position.array, o * 3); nor.set(gi.attributes.normal.array, o * 3);
+    col.set(gi.attributes.color ? gi.attributes.color.array : new Float32Array(gi.attributes.position.count * 3).fill(1), o * 3);
+    o += gi.attributes.position.count;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, o * 3), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor.subarray(0, o * 3), 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col.subarray(0, o * 3), 3));
+  g.computeBoundingSphere(); return g;
+}
+function tint(g, f) { // f(x,y,z,nx,ny,nz) -> [r,g,b]
+  g = g.index ? g.toNonIndexed() : g;
+  const p = g.attributes.position, n = g.attributes.normal, c = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) c.set(f(p.getX(i), p.getY(i), p.getZ(i), n.getX(i), n.getY(i), n.getZ(i)), i * 3);
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3)); return g;
+}
+function lobe(detail, cx, cy, cz, rx, ry, rz, seed) {
+  const g = new THREE.IcosahedronGeometry(1, detail).toNonIndexed();
+  const p = g.attributes.position, nrm = new Float32Array(p.count * 3), v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const k = 0.86 + 0.22 * Math.abs(Math.sin(v.x * 7.3 + seed) * Math.cos(v.z * 6.1 - seed) + Math.sin(v.y * 5.7 + seed * 2) * 0.5);
+    const n = v.clone().normalize();
+    nrm.set([n.x, n.y * 1.1 + 0.15, n.z], i * 3);
+    p.setXYZ(i, cx + v.x * rx * k, cy + v.y * ry * k, cz + v.z * rz * k);
+  }
+  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3)); g.attributes.normal.normalize?.();
+  return g;
+}
+const aoCrown = (x, y, z) => { const t = THREE.MathUtils.clamp(0.55 + 0.45 * (y + 0.7) / 1.4, 0.45, 1.05); return [t, t * 1.01, t * 0.97]; };
+function crownGeo(kind, near, D = 1) {
+  const parts = [];
+  if (!near) {
+    const ry = kind === 1 ? 0.95 : kind === 3 ? 0.5 : 0.72;
+    parts.push(lobe(1, 0, 0, 0, 1, ry, 1, kind * 3.1));
+    return finalize(parts.map(g => tint(g, aoCrown)));
+  }
+  if (kind === 0) { // copa arredondada: 5 lóbulos
+    parts.push(lobe(D, 0, 0.12, 0, 0.62, 0.55, 0.62, 1));
+    for (let k = 0; k < 4; k++) { const a = k * 1.57 + 0.4; parts.push(lobe(D, Math.cos(a) * 0.45, -0.08 + (k % 2) * 0.12, Math.sin(a) * 0.45, 0.52, 0.45, 0.52, k + 2)); }
+  } else if (kind === 1) { // alta/oval
+    parts.push(lobe(D, 0, 0.25, 0, 0.55, 0.62, 0.55, 3));
+    for (let k = 0; k < 3; k++) { const a = k * 2.1; parts.push(lobe(D, Math.cos(a) * 0.36, -0.25, Math.sin(a) * 0.36, 0.5, 0.55, 0.5, k + 7)); }
+  } else if (kind === 2) { // couve-flor (cachos)
+    for (let k = 0; k < 7; k++) { const a = k * 0.9, r = k === 0 ? 0 : 0.5 + (k % 2) * 0.12; parts.push(lobe(D, Math.cos(a) * r, (k === 0 ? 0.2 : -0.05 + (k % 3) * 0.08), Math.sin(a) * r, 0.42, 0.38, 0.42, k + 11)); }
+  } else if (kind === 3) { // emergente em guarda-chuva
+    parts.push(lobe(D, 0, 0.12, 0, 0.55, 0.32, 0.55, 21));
+    for (let k = 0; k < 6; k++) { const a = k * 1.047 + 0.3; parts.push(lobe(D, Math.cos(a) * 0.62, -0.02 + (k % 2) * 0.08, Math.sin(a) * 0.62, 0.45, 0.28, 0.45, k + 22)); }
+  }
+  return finalize(parts.map(g => tint(g, aoCrown)));
+}
+function cyl(r0, r1, h, seg, x, y, z, ax = 0, az = 0, col = [0.42, 0.34, 0.26]) {
+  const g = new THREE.CylinderGeometry(r1, r0, h, seg, 1, true); g.translate(0, h / 2, 0);
+  g.rotateX(ax); g.rotateZ(az); g.translate(x, y, z);
+  return tint(g, () => col);
+}
+// fronde pinada pendente (açaí, patauá) — gerada em metros
+function frond(len, droop, angle, tilt, wid, base, col) {
+  const pos = [], seg = 7, ca = Math.cos(angle), sa = Math.sin(angle);
+  const P = s => { const t = s / seg, h = Math.cos(tilt) * len * t, v = Math.sin(tilt) * len * t - droop * t * t * len; return [base[0] + ca * h, base[1] + v, base[2] + sa * h]; };
+  for (let s = 0; s < seg; s++) {
+    const a = P(s), b = P(s + 1), w = wid * Math.sin(Math.PI * (s + 0.5) / seg) + 0.05, hang = 0.55 * w;
+    // folíolos caindo para os dois lados
+    for (const side of [1, -1]) {
+      const ox = -sa * w * side, oz = ca * w * side;
+      pos.push(...a, ...b, b[0] + ox, b[1] - hang, b[2] + oz);
+      pos.push(...a, b[0] + ox, b[1] - hang, b[2] + oz, a[0] + ox * 0.8, a[1] - hang * 0.8, a[2] + oz * 0.8);
+    }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+  return tint(g, (x, y) => col.map(c => c * (0.85 + 0.15 * Math.random())));
+}
+function fan(r, angle, tilt, base, col) { // folha em leque (buriti)
+  const pos = [], n = 10, ca = Math.cos(angle), sa = Math.sin(angle);
+  const center = [base[0] + ca * Math.cos(tilt) * 1.6, base[1] + Math.sin(tilt) * 1.6, base[2] + sa * Math.cos(tilt) * 1.6];
+  for (let k = 0; k < n; k++) {
+    const a0 = -1.25 + 2.5 * k / n, a1 = -1.25 + 2.5 * (k + 1) / n;
+    const pt = (a, rr, up) => {
+      const dx = Math.cos(a) * rr, dy = Math.sin(a) * rr; // no plano do leque
+      const fx = ca * Math.cos(tilt) * dx - sa * dy, fz = sa * Math.cos(tilt) * dx + ca * dy, fy = Math.sin(tilt) * dx + up;
+      return [center[0] + fx, center[1] + fy - 0.25 * rr * rr / r, center[2] + fz];
+    };
+    const pleat = (k % 2 ? 0.18 : -0.1);
+    pos.push(...center, ...pt(a0, r, pleat), ...pt(a1, r, -pleat));
+  }
+  pos.push(...base, ...center, center[0], center[1] - 0.1, center[2] + 0.1);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+  return tint(g, () => col);
+}
+const REFH = { 4: 15, 5: 15, 6: 21, 7: 19 };
+function plantGeo(kind) {
+  const parts = [], H = REFH[kind], R = rand;
+  if (kind === 4) { // embaúba: tronco claro, galhos em candelabro, folhas em umbela prateadas
+    parts.push(cyl(0.22, 0.14, H * 0.72, 6, 0, 0, 0, 0, 0, [0.78, 0.76, 0.7]));
+    for (let k = 0; k < 4; k++) {
+      const a = k * 1.57 + 0.5, bx = Math.cos(a), bz = Math.sin(a);
+      const y0 = H * (0.62 + 0.04 * k);
+      const g = cyl(0.09, 0.06, 4.2, 5, 0, 0, 0, 0, 0, [0.78, 0.76, 0.7]); g.rotateZ(-0.75); g.rotateY(-a); g.translate(0, y0, 0); parts.push(g);
+      const tip = [bx * 3, y0 + 3, bz * 3];
+      for (let m = 0; m < 3; m++) {
+        const l = new THREE.CylinderGeometry(1.5, 0.15, 0.35, 9, 1); l.translate(tip[0] + (m - 1) * 0.6 * bz, tip[1] + m * 0.35, tip[2] - (m - 1) * 0.6 * bx);
+        parts.push(tint(l, (x, y, z, nx, ny) => ny > 0.3 ? [0.86, 0.95, 0.82] : [1.15, 1.18, 1.12]));
+      }
+    }
+    const top = new THREE.CylinderGeometry(1.7, 0.2, 0.4, 9, 1); top.translate(0, H * 0.78, 0); parts.push(tint(top, (x, y, z, nx, ny) => ny > 0.3 ? [0.86, 0.95, 0.82] : [1.15, 1.18, 1.12]));
+  } else if (kind === 5) { // açaizeiro: touceira com 4 estipes finos e coroas pendentes
+    const G = [0.55, 0.85, 0.45];
+    for (let s = 0; s < 4; s++) {
+      const a = s * 1.7 + 0.3, lean = 0.06 + 0.05 * s, h = H * (0.72 + 0.1 * (s % 3));
+      const bx = Math.cos(a) * 0.5, bz = Math.sin(a) * 0.5;
+      const st = cyl(0.09, 0.07, h, 5, 0, 0, 0, 0, 0, [0.55, 0.52, 0.4]); st.rotateZ(lean); st.rotateY(-a); st.translate(bx, 0, bz); parts.push(st);
+      const top = [bx + Math.cos(a) * Math.sin(lean) * h, h * Math.cos(lean), bz + Math.sin(a) * Math.sin(lean) * h];
+      parts.push(cyl(0.11, 0.09, 1.2, 5, top[0], top[1] - 1.2, top[2], 0, 0, [0.62, 0.7, 0.42]));
+      for (let f = 0; f < 8; f++) parts.push(frond(3.1, 0.95, f * 0.785 + s, 0.75, 0.55, top, G));
+    }
+  } else if (kind === 6) { // buriti: estipe grosso e coroa de folhas em leque
+    const C = [0.62, 0.82, 0.42];
+    parts.push(cyl(0.32, 0.27, H, 8, 0, 0, 0, 0, 0, [0.55, 0.5, 0.42]));
+    for (let f = 0; f < 13; f++) parts.push(fan(2.6, f * 2.4, 0.15 + (f % 4) * 0.28, [0, H, 0], C));
+  } else if (kind === 7) { // palmeira solitária (patauá / bacaba)
+    const G = [0.52, 0.8, 0.42];
+    parts.push(cyl(0.18, 0.15, H, 6, 0, 0, 0, 0, 0, [0.58, 0.55, 0.45]));
+    for (let f = 0; f < 11; f++) parts.push(frond(4.2, 0.8, f * 0.571, 0.95 - (f % 3) * 0.2, 0.65, [0, H, 0], G));
+  }
+  return finalize(parts);
+}
+
+let treeSets = {};
+const crownMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+// textura procedural de folhagem: aglomerados de folhas claros/escuros na copa
+crownMat.onBeforeCompile = sh => {
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLeaf;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLeaf = position * 3.2 + vec3(instanceMatrix[3].x * 0.37, 0.0, instanceMatrix[3].z * 0.29);');
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vLeaf;
+float h3(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float n3(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+float lf = n3(vLeaf) * 0.6 + n3(vLeaf * 2.7) * 0.4;
+diffuseColor.rgb *= 0.62 + 0.75 * smoothstep(0.2, 0.85, lf);`);
+};
+const plantMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+const trunkMat = new THREE.MeshLambertMaterial({ color: '#6b5a48' });
+function buildTrees(buf) {
+  TREES = new Float32Array(buf); NT = TREES.length / 8;
+  const count = new Array(8).fill(0); for (let k = 0; k < NT; k++) count[TREES[k * 8 + 6]]++;
+  const mk = (geo, mat, n) => { const m = new THREE.InstancedMesh(geo, mat, Math.max(1, n)); m.count = 0; m.frustumCulled = false; scene.add(m); return m; };
+  for (let k = 0; k < 4; k++) treeSets[k] = { close: mk(crownGeo(k, true, 2), crownMat, count[k]), near: mk(crownGeo(k, true, 1), crownMat, count[k]), far: mk(crownGeo(k, false), crownMat, count[k]) };
+  for (let k = 4; k < 8; k++) treeSets[k] = { near: mk(plantGeo(k), plantMat, count[k]) };
+  const tg = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); tg.translate(0, 0.5, 0);
+  treeSets.trunk = mk(tg, trunkMat, count[0] + count[1] + count[2] + count[3]);
+  placeTrees(true);
+}
+const _o = new THREE.Object3D(), _c = new THREE.Color(), _palm = new THREE.Color('#5d8f3c');
+const LEAF = ['#3f6f2f', '#4d7a33', '#365f2c', '#5a7f3a', '#44702f'].map(c => new THREE.Color(c));
+let lastPlace = null;
+function placeTrees(force) {
+  if (!TREES) return;
+  const cam = camera.position, tgt = controls.target;
+  if (!force && lastPlace && lastPlace.distanceTo(cam) < 25) return;
+  lastPlace = cam.clone();
+  const keep = DENS[density], near2 = NEAR * NEAR;
+  const idx = {}; for (const k in treeSets) { if (k === 'trunk') { treeSets.trunk.count = 0; continue; } treeSets[k].near.count = 0; if (treeSets[k].far) treeSets[k].far.count = 0; if (treeSets[k].close) treeSets[k].close.count = 0; }
+  let it = 0;
+  for (let k = 0; k < NT; k++) {
+    const kind = TREES[k * 8 + 6];
+    if (kind < 4 && ((k * 0.6180339) % 1) >= keep) continue;
+    const x = TREES[k * 8], y = TREES[k * 8 + 1], z = TREES[k * 8 + 2], h = TREES[k * 8 + 3], r = TREES[k * 8 + 4], rot = TREES[k * 8 + 5], rgb = TREES[k * 8 + 7];
+    const base = (z - ZB) * EXAG - 0.4;
+    _c.setRGB(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, THREE.SRGBColorSpace);
+    _c.multiplyScalar(1.75).lerp(LEAF[k % 5], 0.3);
+    const dx = x - cam.x, dz = -y - cam.z, dy = base - cam.y, d2 = dx * dx + dy * dy + dz * dz;
+    const set = treeSets[kind];
+    if (kind < 4) {
+      const isNear = d2 < near2, m = d2 < CLOSE2 ? set.close : isNear ? set.near : set.far, rr = r * 1.22, ry = kind === 3 ? 0.62 : kind === 1 ? 1.15 : 0.95;
+      const cy = base + h - rr * ry * 0.7;
+      _o.position.set(x, cy, -y); _o.rotation.set(0, rot, 0); _o.scale.set(rr, rr * ry, rr * (0.9 + (rot % 0.2))); _o.updateMatrix();
+      m.setMatrixAt(m.count, _o.matrix); m.setColorAt(m.count, _c); m.count++;
+      if (isNear) {
+        const tr = kind === 3 ? 0.95 : 0.4 + r * 0.035;
+        _o.position.set(x, base, -y); _o.rotation.set(0, 0, 0); _o.scale.set(tr, cy - base, tr); _o.updateMatrix();
+        treeSets.trunk.setMatrixAt(treeSets.trunk.count++, _o.matrix);
+      }
+    } else {
+      const s = h / REFH[kind];
+      _o.position.set(x, base, -y); _o.rotation.set(0, rot, 0); _o.scale.set(s, s, s); _o.updateMatrix();
+      if (kind >= 5) _c.lerp(_palm, 0.55);
+      set.near.setMatrixAt(set.near.count, _o.matrix); set.near.setColorAt(set.near.count, _c); set.near.count++;
+    }
+  }
+  for (const k in treeSets) {
+    const list = k === 'trunk' ? [treeSets.trunk] : [treeSets[k].close, treeSets[k].near, treeSets[k].far].filter(Boolean);
+    for (const m of list) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
+  }
+}
+let placeTimer = null;
+controls.addEventListener('change', () => { clearTimeout(placeTimer); placeTimer = setTimeout(() => placeTrees(false), 180); });
+function treesVisible(on) { for (const k in treeSets) { if (k === 'trunk') treeSets.trunk.visible = on; else { for (const m of [treeSets[k].close, treeSets[k].near, treeSets[k].far]) if (m) m.visible = on; } } }
+
+/* =================================================================== igarapés */
+let DATA, streams = [], selected = null, hovered = null;
+const waterUniforms = { uTime: { value: 0 } };
+const waterVS = `attribute float along; attribute float across; varying float vAlong; varying float vAcross;
+  void main(){ vAlong=along; vAcross=across; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`;
+const waterFS = `uniform float uTime; uniform vec3 uColor; uniform float uHi; uniform float uDim; uniform float uGlow;
+  varying float vAlong; varying float vAcross;
+  void main(){
+    float edge=smoothstep(0.0,0.28,vAcross)*smoothstep(1.0,0.72,vAcross);
+    float flow=0.5+0.5*sin(vAlong*0.16-uTime*2.4+sin(vAcross*6.2831)*0.8);
+    float spark=smoothstep(0.82,1.0,flow);
+    vec3 col=mix(uColor*0.75,vec3(0.92,0.98,1.0),spark*0.65+uHi*0.25);
+    float a=edge*(0.92+uHi*0.08)*uDim;
+    if(uGlow>0.5){ a=edge*0.12*uDim+uHi*edge*0.34; col=mix(uColor,vec3(1.),0.25+uHi*0.3); }
+    gl_FragColor=vec4(col,a);
+  }`;
+function ribbonGeo(pts, width, lift) {
+  const n = pts.length, pos = new Float32Array(n * 6), along = new Float32Array(n * 2), across = new Float32Array(n * 2), idx = [];
+  let d = 0;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1]; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+    if (i > 0) d += Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
+    const nx = -ty * width / 2, ny = tx * width / 2;
+    const zc = heightAt(p[0], p[1]);
+    const yA = (Math.max(zc, heightAt(p[0] + nx, p[1] + ny)) - ZB) * EXAG + lift, yB = (Math.max(zc, heightAt(p[0] - nx, p[1] - ny)) - ZB) * EXAG + lift;
+    pos.set([p[0] + nx, yA, -(p[1] + ny), p[0] - nx, yB, -(p[1] - ny)], i * 6);
+    along.set([d, d], i * 2); across.set([0, 1], i * 2);
+    if (i < n - 1) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('along', new THREE.BufferAttribute(along, 1));
+  g.setAttribute('across', new THREE.BufferAttribute(across, 1));
+  g.setIndex(idx); g.computeBoundingSphere(); return g;
+}
+function buildStreams() {
+  for (const s of streams) for (const m of s.meshes) { scene.remove(m); m.geometry.dispose(); }
+  streams = [];
+  DATA.igarapes.forEach((g, i) => {
+    const main = g.tipo === 'principal', w = main ? 4.5 : 3;
+    const uni = glow => ({ uTime: waterUniforms.uTime, uColor: { value: new THREE.Color(g.cor) }, uHi: { value: 0 }, uDim: { value: 1 }, uGlow: { value: glow ? 1 : 0 } });
+    const mats = [
+      new THREE.ShaderMaterial({ uniforms: uni(false), vertexShader: waterVS, fragmentShader: waterFS, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+      new THREE.ShaderMaterial({ uniforms: uni(true), vertexShader: waterVS, fragmentShader: waterFS, transparent: true, depthWrite: false, depthTest: false })
+    ];
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+    const s = { g, main, meshes: [], water: [], hits: [] };
+    for (const line of [g.pts, ...(g.ramos || [])]) {
+      if (line.length < 2) continue;
+      const wm = new THREE.Mesh(ribbonGeo(line, w, 1.0), mats[0]); wm.renderOrder = 5;
+      const gm = new THREE.Mesh(ribbonGeo(line, w * 1.7, 1.2), mats[1]); gm.renderOrder = 6;
+      const hm = new THREE.Mesh(ribbonGeo(line, 34, 3), hitMat); hm.userData.idx = i;
+      scene.add(wm, gm, hm); s.meshes.push(wm, gm, hm); s.water.push(wm, gm); s.hits.push(hm);
+    }
+    s.mats = mats; s.mid = g.pts[Math.floor(g.pts.length * 0.45)];
+    streams.push(s);
+  });
+  applyStreamState(); toggleStreams($('#tStreams').checked);
+}
+function applyStreamState() {
+  for (const s of streams) {
+    const sel = selected === s.g.id, hov = hovered === s.g.id, dim = selected != null && !sel ? 0.45 : 1;
+    for (const m of s.mats) { m.uniforms.uHi.value = sel ? 1 : hov ? 0.6 : 0; m.uniforms.uDim.value = dim; }
+  }
+  document.querySelectorAll('.stream-list li').forEach(li => li.classList.toggle('sel', +li.dataset.id === selected));
+}
+function toggleStreams(on) { for (const s of streams) for (const m of s.meshes) m.visible = on; labelsVisible.streams = on; }
+
+/* =================================================================== linhas */
+let lines = {}, LINES;
+function buildLines() {
+  for (const k in lines) scene.remove(lines[k]);
+  lines = {};
+  const mk = (arr, color, lift, dashed) => {
+    const grp = new THREE.Group();
+    for (const part of arr) {
+      if (part.length < 2) continue;
+      const pts = part.map(p => toScene(p[0], p[1], heightAt(p[0], p[1]), lift));
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      const m = dashed ? new THREE.LineDashedMaterial({ color, dashSize: 14, gapSize: 9, transparent: true, opacity: 0.95, depthTest: false })
+        : new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false });
+      const l = new THREE.Line(g, m); if (dashed) l.computeLineDistances(); l.renderOrder = 4; grp.add(l);
+    }
+    scene.add(grp); return grp;
+  };
+  lines.ufam = mk(LINES.ufam, '#fde047', 2.5, false);
+  lines.vias = mk(LINES.vias, '#f8fafc', 1.5, false);
+  lines.trilha = mk(LINES.trilha, '#fb923c', 1.5, true);
+  lines.ufam.visible = $('#tUfam').checked;
+  lines.vias.visible = lines.trilha.visible = $('#tTrilha').checked;
+}
+
+/* =================================================================== rótulos */
+const labelsEl = $('#labels'), labelsVisible = { streams: true, nasc: true };
+let labelItems = [];
+function buildLabels() {
+  labelsEl.innerHTML = ''; labelItems = [];
+  for (const s of streams) if (s.main) {
+    const el = document.createElement('div'); el.className = 'lbl';
+    el.innerHTML = `<i style="background:${s.g.cor}"></i>${esc(s.g.nome.replace('Igarapé ', ''))}`;
+    el.onclick = () => select(s.g.id);
+    labelsEl.appendChild(el); labelItems.push({ el, kind: 'streams', p: () => toScene(s.mid[0], s.mid[1], heightAt(s.mid[0], s.mid[1]), 30) });
+  }
+  for (const n of DATA.nascentes) {
+    const el = document.createElement('div'); el.className = 'drop';
+    el.onmouseenter = e => showHover(`Nascente · ${n.igarape} · cota ${fmt(n.z, 1)} m`, e);
+    el.onmouseleave = hideHover;
+    el.onclick = () => { const s = DATA.igarapes.find(g => g.nome === n.igarape); if (s) select(s.id); };
+    labelsEl.appendChild(el); labelItems.push({ el, kind: 'nasc', p: () => toScene(n.x, n.y, heightAt(n.x, n.y), 3) });
+  }
+}
+const _v = new THREE.Vector3();
+function updateLabels() {
+  const w = innerWidth, h = innerHeight, boxes = [];
+  for (const it of labelItems) {
+    if (!labelsVisible[it.kind]) { it.el.style.display = 'none'; continue; }
+    _v.copy(it.p()).project(camera);
+    const vis = _v.z < 1 && Math.abs(_v.x) < 1.1 && Math.abs(_v.y) < 1.1;
+    it.el.style.display = vis ? '' : 'none'; if (!vis) continue;
+    const sx = (_v.x + 1) / 2 * w, sy = (1 - _v.y) / 2 * h;
+    if (it.kind === 'streams') {
+      const bw = it.el.offsetWidth || 90, b = [sx - bw / 2, sy - 24, sx + bw / 2, sy];
+      if (boxes.some(o => !(b[2] < o[0] || b[0] > o[2] || b[3] < o[1] || b[1] > o[3]))) { it.el.style.display = 'none'; continue; }
+      boxes.push(b);
+    }
+    it.el.style.left = sx + 'px'; it.el.style.top = sy + 'px';
+  }
+}
+const hoverEl = $('#hover');
+function showHover(t, e) { hoverEl.textContent = t; hoverEl.classList.add('on'); hoverEl.style.left = (e.clientX + 14) + 'px'; hoverEl.style.top = (e.clientY + 14) + 'px'; }
+function hideHover() { hoverEl.classList.remove('on'); }
+
+/* =================================================================== seleção */
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+function pick(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const hits = ray.intersectObjects(streams.flatMap(s => s.hits.filter(h => h.visible)), false);
+  return hits.length ? streams[hits[0].object.userData.idx] : null;
+}
+let lastMove = 0;
+renderer.domElement.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse') return;
+  const now = performance.now(); if (now - lastMove < 40) return; lastMove = now;
+  const s = pick(e), id = s ? s.g.id : null;
+  if (id !== hovered) { hovered = id; applyStreamState(); renderer.domElement.style.cursor = s ? 'pointer' : ''; }
+  if (s) showHover(`${s.g.nome} · ${fmt(s.g.comprimento_ufam)} m na UFAM`, e); else hideHover();
+});
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY, performance.now()]; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!downAt) return; const [x, y, t] = downAt; downAt = null;
+  if (Math.hypot(e.clientX - x, e.clientY - y) > 6 || performance.now() - t > 600) return;
+  const s = pick(e); if (s) select(s.g.id); else if (selected != null) closeCard();
+});
+
+let tween = null;
+function flyTo(target, dist, az = null, pol = 0.95) {
+  const t0 = performance.now(), dur = 1500, fromT = controls.target.clone(), fromP = camera.position.clone();
+  const cur = new THREE.Spherical().setFromVector3(fromP.clone().sub(fromT));
+  const toP = target.clone().add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(dist, pol, az ?? cur.theta)));
+  tween = now => {
+    let k = Math.min(1, (now - t0) / dur); k = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    controls.target.lerpVectors(fromT, target, k); camera.position.lerpVectors(fromP, toP, k);
+    camera.position.y += Math.sin(k * Math.PI) * dist * 0.25;
+    if (k >= 1) { tween = null; placeTrees(true); }
+  };
+}
+function flyToStream(g) {
+  const all = [g.pts, ...(g.ramos || [])].flat();
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const p of all) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  flyTo(toScene(cx, cy, heightAt(cx, cy)), Math.max(x1 - x0, y1 - y0, 120) * 1.2 + 170, null, 0.92);
+}
+let UC = [0, 0];
+const HOME = () => { const off = innerWidth > 760 ? -260 : 0; flyTo(toScene(UC[0] + off, UC[1] - 150, 45), innerWidth > 760 ? 3300 : 4300, Math.PI * 0.9, 0.86); };
+
+/* =================================================================== cartão */
+const card = $('#card'), cardBody = $('#cardBody');
+function select(id) {
+  const g = DATA.igarapes.find(x => x.id === id); if (!g) return;
+  selected = id; applyStreamState(); openStreamCard(g); flyToStream(g);
+  $('#hint').classList.add('gone');
+  if (isMobile) $('#side').classList.add('closed');
+}
+function closeCard() { card.classList.remove('open'); card.setAttribute('aria-hidden', 'true'); selected = null; applyStreamState(); }
+$('#cardClose').onclick = closeCard;
+function profileSVG(g) {
+  const pts = g.pts; let d = 0; const P = [[0, pts[0][2]]];
+  for (let i = 1; i < pts.length; i++) { d += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); P.push([d, pts[i][2]]); }
+  const zmin = Math.floor(Math.min(...P.map(p => p[1])) - 1), zmax = Math.ceil(Math.max(...P.map(p => p[1])) + 1);
+  const W = 360, H = 140, ml = 34, mb = 22, mt = 8, mr = 8;
+  const X = v => ml + v / d * (W - ml - mr), Y = v => mt + (1 - (v - zmin) / (zmax - zmin)) * (H - mt - mb);
+  const line = P.map((p, i) => (i ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join('');
+  const area = line + `L${X(d)},${H - mb}L${ml},${H - mb}Z`;
+  const ty = [zmin, Math.round((zmin + zmax) / 2), zmax].map(v => `<text x="${ml - 5}" y="${Y(v) + 4}" text-anchor="end">${v}</text><line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="gr"/>`).join('');
+  const stepX = d > 1000 ? 500 : d > 400 ? 200 : 100; let tx = '';
+  for (let v = 0; v <= d; v += stepX) tx += `<text x="${X(v)}" y="${H - 6}" text-anchor="middle">${fmt(v)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" font-size="10" fill="#9fb3aa"><defs><linearGradient id="pg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${g.cor}" stop-opacity=".55"/><stop offset="1" stop-color="${g.cor}" stop-opacity=".05"/></linearGradient></defs>
+    <style>.gr{stroke:rgba(255,255,255,.08)}</style>${ty}<path d="${area}" fill="url(#pg)"/><path d="${line}" fill="none" stroke="${g.cor}" stroke-width="2"/>
+    <circle cx="${X(0)}" cy="${Y(P[0][1])}" r="3.5" fill="#e0f7ff"/>${tx}<text x="${W - mr}" y="${mt + 10}" text-anchor="end">nascente → foz (m)</text></svg>`;
+}
+const thumb = src => src.replace(/\.jpg$/, '_t.jpg');
+function openStreamCard(g) {
+  const main = g.tipo === 'principal';
+  const kick = main ? `Igarapé de ${g.ordem}ª ordem` : `Drenagem de ${g.ordem}ª ordem`;
+  const destino = g.afluente_de ? `Afluente do ${g.afluente_de}` : 'Segue para o Igarapé do Quarenta';
+  const trecho = g.comprimento_ufam < g.comprimento - 5 ? `${fmt(g.comprimento)} m no percurso total` : 'Inteiramente dentro da UFAM';
+  const larg = g.largura_min != null ? `<div class="stat"><div class="k">Largura (campo)</div><div class="v">${fmt(g.largura_min)}–${fmt(g.largura_max)}<small>cm</small></div><div class="n">Estação seca</div></div>
+      <div class="stat"><div class="k">Profundidade (campo)</div><div class="v">${fmt(g.prof_min, g.prof_min % 1 ? 1 : 0)}–${fmt(g.prof_max, g.prof_max % 1 ? 1 : 0)}<small>cm</small></div><div class="n">Lâmina d'água</div></div>` : '';
+  let tabela = '';
+  if (g.campo && g.campo.length) {
+    const mx = Math.max(...g.campo.map(r => r.largura));
+    tabela = `<h3>Medidas de campo</h3><table class="field"><thead><tr><th>Ponto</th><th>Trecho</th><th>Largura</th><th>Prof.</th></tr></thead><tbody>${g.campo.map(r =>
+      `<tr><td>${r.ponto}</td><td>${esc(r.trecho)}</td><td><span class="bars" style="width:${Math.max(3, r.largura / mx * 44)}px;background:${g.cor}"></span> ${fmt(r.largura)} cm</td><td>${fmt(r.profundidade, r.profundidade % 1 ? 1 : 0)} cm</td></tr>`).join('')}</tbody></table>`;
+  }
+  const fotos = g.fotos && g.fotos.length ? `<h3>Fotos</h3><div class="gallery">${g.fotos.map((f, i) => `<img loading="lazy" src="${thumb(f.src)}" alt="${esc(f.legenda)}" data-i="${i}">`).join('')}</div>` : '';
+  cardBody.innerHTML = `
+    <div class="kick" style="color:${g.cor}">${kick}</div>
+    <h2>${esc(g.nome)}</h2>
+    <div class="sub">${esc(destino)}</div>
+    ${g.historia ? `<div class="story"><div class="story-k">De onde vem o nome</div><p>${esc(g.historia)}</p></div>` : ''}
+    <div class="stats">
+      <div class="stat"><div class="k">Extensão na UFAM</div><div class="v">${fmt(g.comprimento_ufam)}<small>m</small></div><div class="n">${trecho}</div></div>
+      <div class="stat"><div class="k">Sinuosidade</div><div class="v">${fmt(g.sinuosidade, 2)}</div><div class="n">${g.sinuosidade_classe}</div></div>
+      <div class="stat"><div class="k">Nascente → foz</div><div class="v">${fmt(g.cota_nascente, 0)}→${fmt(g.cota_foz, 0)}<small>m</small></div><div class="n">Desnível de ${fmt(g.desnivel, 1)} m</div></div>
+      <div class="stat"><div class="k">Declividade média</div><div class="v">${fmt(g.declividade, 2)}<small>%</small></div><div class="n">${g.declividade < 1 ? 'Canal suave' : g.declividade < 3 ? 'Moderada' : 'Forte'}</div></div>
+      ${larg}
+    </div>
+    ${g.substrato ? `<h3>Substrato do leito</h3><div class="sub-box">${esc(g.substrato)}</div>` : ''}
+    ${fotos}
+    ${g.texto && g.texto.length ? `<h3>Sobre o igarapé</h3>${g.texto.map(t => `<p>${esc(t)}</p>`).join('')}` : ''}
+    <h3>Perfil longitudinal</h3><div class="profile">${profileSVG(g)}</div>
+    ${tabela}
+    <button class="fly" id="flyBtn">◎ Centralizar no mapa</button>
+    <div class="src">Extensão, cotas, sinuosidade e declividade calculadas no MDE de 1 m${g.campo && g.campo.length ? '; largura, profundidade e substrato medidos em campo (PIBIC 2019–2020)' : ''}.</div>`;
+  cardBody.querySelectorAll('.gallery img').forEach(im => im.onclick = () => openLightbox(g.fotos, +im.dataset.i));
+  $('#flyBtn').onclick = () => flyToStream(g);
+  card.classList.add('open'); card.setAttribute('aria-hidden', 'false'); card.scrollTop = 0;
+}
+
+/* =================================================================== galeria */
+let lbList = [], lbI = 0;
+function openLightbox(list, i) { lbList = list; lbI = i; showLb(); $('#lightbox').classList.add('open'); }
+function showLb() { const f = lbList[lbI]; $('#lbImg').src = f.src; $('#lbCap').textContent = f.legenda; $('#lbPrev').style.display = $('#lbNext').style.display = lbList.length > 1 ? '' : 'none'; }
+$('#lbClose').onclick = () => $('#lightbox').classList.remove('open');
+$('#lbPrev').onclick = () => { lbI = (lbI - 1 + lbList.length) % lbList.length; showLb(); };
+$('#lbNext').onclick = () => { lbI = (lbI + 1) % lbList.length; showLb(); };
+$('#lightbox').onclick = e => { if (e.target.id === 'lightbox') $('#lightbox').classList.remove('open'); };
+addEventListener('keydown', e => {
+  if ($('#lightbox').classList.contains('open')) { if (e.key === 'Escape') $('#lbClose').click(); if (e.key === 'ArrowLeft') $('#lbPrev').click(); if (e.key === 'ArrowRight') $('#lbNext').click(); }
+  else if (e.key === 'Escape') { $('#about').classList.remove('open'); closeCard(); }
+});
+
+/* =================================================================== painel */
+function buildList() {
+  const main = DATA.igarapes.filter(g => g.tipo === 'principal'), minor = DATA.igarapes.filter(g => g.tipo !== 'principal');
+  const li = g => `<li data-id="${g.id}"><span class="dot" style="color:${g.cor};background:${g.cor}"></span><span class="nm">${esc(g.nome)}</span><span class="len">${fmt(g.comprimento_ufam)} m</span></li>`;
+  $('#streamList').innerHTML = main.map(li).join('');
+  $('#minorList').innerHTML = minor.map(li).join('');
+  $('#minorCount').textContent = `(${minor.length})`;
+  document.querySelectorAll('.stream-list li').forEach(el => el.onclick = () => select(+el.dataset.id));
+}
+const TREELEG = `<div class="row"><span class="sw" style="background:#3f7a3a;border-radius:50%"></span>Árvores do dossel e emergentes</div><div class="row"><span class="sw" style="background:#c9d8c2;border-radius:50%"></span>Embaúbas nas bordas da mata</div><div class="row"><span class="sw" style="background:#7fae45;border-radius:50%"></span>Açaizais, buritis e palmeiras nos baixios</div>`;
+const LEG = {
+  sat: () => `<div class="row"><span class="sw" style="background:#38bdf8"></span>Igarapés</div><div class="row"><span class="sw" style="background:#7dd3fc;border-radius:50%"></span>Nascentes (${DATA.nascentes.length})</div><div class="row"><span class="sw" style="background:#fde047"></span>Limite do campus</div>${TREELEG}<div style="margin-top:6px">Imagem de satélite: Google Earth</div>`,
+  hip: () => `<div class="row" style="display:block"><div style="height:10px;border-radius:5px;background:linear-gradient(90deg,#266e54,#629c54,#bac470,#e8ce80,#d0965a,#a0684a)"></div><div style="display:flex;justify-content:space-between;margin-top:3px"><span>30 m</span><span>Cota (MDE 1 m)</span><span>90 m</span></div></div><div>Curvas de nível a cada 5 m (mestras a cada 25 m)</div>`,
+  solos: () => `<div class="row"><span class="sw" style="background:#deaa46"></span>Latossolo Amarelo Álico (platôs)</div><div class="row"><span class="sw" style="background:#c8603e"></span>Argissolo Amarelo Distrófico (encostas)</div><div class="row"><span class="sw" style="background:#eee0b2"></span>Neossolo Quartzarênico (fundos de vale)</div>`,
+  zonas: () => `<div class="row"><span class="sw" style="background:#f4c828"></span>ZH1 · Platô (1,55 km²)</div><div class="row"><span class="sw" style="background:#ee7e2c"></span>ZH2 · Encostas com drenagem (2,67 km²)</div><div class="row"><span class="sw" style="background:#9664dc"></span>ZH3 · Encostas sem drenagem (1,28 km²)</div><div class="row"><span class="sw" style="background:#3caae6"></span>ZH4 · Planície aluvial (0,32 km²)</div>`
+};
+async function setBase(b) {
+  currentBase = b;
+  document.querySelectorAll('#baseSeg button').forEach(x => x.classList.toggle('on', x.dataset.base === b));
+  $('#legend').innerHTML = LEG[b]();
+  if (!LAYERS[b]) { $('#layerLoad').classList.add('on'); await loadLayer(b, p => $('#layerLoadBar').style.width = (p * 100) + '%'); $('#layerLoad').classList.remove('on'); }
+  if (currentBase === b) applyLayer(b);
+}
+function bindUI() {
+  document.querySelectorAll('#baseSeg button').forEach(b => b.onclick = () => setBase(b.dataset.base));
+  $('#tTrees').onchange = e => treesVisible(e.target.checked);
+  $('#tStreams').onchange = e => toggleStreams(e.target.checked);
+  $('#tNasc').onchange = e => labelsVisible.nasc = e.target.checked;
+  $('#tUfam').onchange = e => lines.ufam.visible = e.target.checked;
+  $('#tTrilha').onchange = e => lines.vias.visible = lines.trilha.visible = e.target.checked;
+  const ex = $('#exag');
+  ex.oninput = () => { $('#exagVal').textContent = fmt(+ex.value, 1).replace(',0', '') + '×'; };
+  ex.onchange = () => setExag(+ex.value);
+  const de = $('#dens'); de.value = density; $('#densVal').textContent = DENS_LBL[density];
+  de.oninput = () => { density = +de.value; $('#densVal').textContent = DENS_LBL[density]; placeTrees(true); };
+  $('#sideToggle').onclick = () => $('#side').classList.toggle('closed');
+  $('#aboutBtn').onclick = () => $('#about').classList.add('open');
+  $('#aboutClose').onclick = () => $('#about').classList.remove('open');
+  $('#about').onclick = e => { if (e.target.id === 'about') $('#about').classList.remove('open'); };
+  if (isMobile) $('#side').classList.add('closed');
+}
+function setExag(v) {
+  const k = v / EXAG; EXAG = v;
+  terrainGroup.scale.y = EXAG; plate.position.y = -8 * EXAG - 1;
+  controls.target.y *= k; camera.position.y *= k;
+  placeTrees(true); buildStreams(); buildLines();
+}
+
+/* =================================================================== laço */
+const clock = new THREE.Clock();
+function loop(now) {
+  requestAnimationFrame(loop);
+  waterUniforms.uTime.value = clock.getElapsedTime();
+  if (tween) tween(now);
+  controls.update();
+  renderer.render(scene, camera);
+  updateLabels();
+}
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+(async () => {
+  try {
+    step(4, 'Lendo metadados');
+    META = await (await fetch('data/meta.json')).json();
+    step(10, 'Carregando o Modelo Digital de Elevação');
+    const tp = await loadRaw('data/terrain.png');
+    step(25, 'Montando o relevo 3D');
+    buildTerrain(tp);
+    step(30, 'Carregando a imagem de satélite');
+    await loadLayer('sat', p => step(30 + p * 35, 'Carregando a imagem de satélite'));
+    applyLayer('sat');
+    step(68, 'Plantando a floresta');
+    const [treesBuf, data, lin] = await Promise.all([fetch('data/trees.bin').then(r => r.arrayBuffer()), fetch('data/igarapes.json').then(r => r.json()), fetch('data/linhas.json').then(r => r.json())]);
+    DATA = data; LINES = lin;
+    { let sx = 0, sy = 0, n = 0; for (const part of lin.ufam) for (const p of part) { sx += p[0]; sy += p[1]; n++; } UC = [sx / n, sy / n]; }
+    camera.position.set(2600, 2400, 2600); controls.target.set(150, 0, 150);
+    await new Promise(r => setTimeout(r, 20));
+    buildTrees(treesBuf);
+    step(88, 'Traçando os igarapés');
+    buildStreams(); buildLines(); buildLabels(); buildList(); bindUI();
+    $('#legend').innerHTML = LEG.sat();
+    step(100, 'Pronto');
+    requestAnimationFrame(loop);
+    setTimeout(() => { $('#loading').classList.add('done'); HOME(); }, 250);
+    setTimeout(() => $('#hint').classList.add('gone'), 14000);
+  } catch (err) { console.error(err); step(100, 'Erro ao carregar: ' + err.message); }
+})();
+// atalho para links diretos: #igarape-<id>
+window.UFAM3D = { select, view: (x, y, dist, pol = 1.1) => { tween = null; const t = toScene(x, y, heightAt(x, y)); controls.target.copy(t); camera.position.copy(t.clone().add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(dist, pol, Math.PI * 0.85)))); placeTrees(true); } };
