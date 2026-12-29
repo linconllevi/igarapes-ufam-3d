@@ -603,7 +603,7 @@ function openStreamCard(g) {
     <div class="kick" style="color:${g.cor}">${kick}</div>
     <h2>${esc(g.nome)}</h2>
     <div class="sub">${esc(destino)}</div>
-    ${g.historia ? `<div class="story"><div class="story-k">De onde vem o nome</div><p>${esc(g.historia)}</p></div>` : ''}
+    ${g.historia ? `<div class="story"><div class="story-k">${g.historia_titulo || 'De onde vem o nome'}</div><p>${esc(g.historia)}</p></div>` : ''}
     <div class="stats">
       <div class="stat"><div class="k">Extensão na UFAM</div><div class="v">${fmt(g.comprimento_ufam)}<small>m</small></div><div class="n">${trecho}</div></div>
       <div class="stat"><div class="k">Sinuosidade</div><div class="v">${fmt(g.sinuosidade, 2)}</div><div class="n">${g.sinuosidade_classe}</div></div>
