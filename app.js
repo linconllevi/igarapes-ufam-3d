@@ -5,7 +5,8 @@ import { OrbitControls } from 'three/addons/OrbitControls.js';
 const $ = s => document.querySelector(s);
 const fmt = (n, d = 0) => Number(n).toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const isMobile = matchMedia('(max-width:760px)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
+const _hq = new URLSearchParams(location.search).has('hq');
+const isMobile = !_hq && (matchMedia('(max-width:760px)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent));
 const ZB = 25;                 // cota de referência da cena (m)
 let EXAG = 2.5;
 const step = (p, t) => { $('#loadbar').style.width = p + '%'; $('#loadstep').textContent = t; };
@@ -58,7 +59,7 @@ const sun = new THREE.DirectionalLight('#fff1d6', 2.1); sun.position.set(-1400, 
 }
 
 /* =================================================================== relevo */
-let META, Z;
+let META, Z, VALIDG;
 const toScene = (x, y, z, lift = 0) => new THREE.Vector3(x, (z - ZB) * EXAG + lift, -y);
 function heightAt(x, y) {
   const { W, H, L, R, B, T, CX, CY } = META;
@@ -74,7 +75,7 @@ let currentBase = 'sat';
 function buildTerrain(tp) {
   const { W, H, L, R, B, T, CX, CY, zscale, zoff, NX, NY } = META;
   const dx = (R - L) / W, dy = (T - B) / H;
-  Z = new Float32Array(W * H); const VALID = new Uint8Array(W * H);
+  Z = new Float32Array(W * H); const VALID = new Uint8Array(W * H); VALIDG = VALID;
   for (let k = 0; k < W * H; k++) {
     VALID[k] = tp.data[k * 4 + 2] > 127 ? 1 : 0;
     Z[k] = VALID[k] ? (tp.data[k * 4] * 256 + tp.data[k * 4 + 1]) / zscale + zoff : NaN;
@@ -436,7 +437,7 @@ function buildTrees(buf) {
 }
 const _o = new THREE.Object3D(), _c = new THREE.Color(), _palm = new THREE.Color('#5d8f3c');
 const LEAF = ['#3f6f2f', '#4d7a33', '#365f2c', '#5a7f3a', '#44702f'].map(c => new THREE.Color(c));
-let lastPlace = null;
+let lastPlace = null, TREE_MAX2 = Infinity;
 function placeTrees(force) {
   if (!TREES) return;
   const cam = camera.position, tgt = controls.target;
@@ -453,6 +454,7 @@ function placeTrees(force) {
     _c.setRGB(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, THREE.SRGBColorSpace);
     _c.multiplyScalar(1.75).lerp(LEAF[k % 5], 0.3);
     const dx = x - cam.x, dz = -y - cam.z, dy = base - cam.y, d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > TREE_MAX2) continue;
     const set = treeSets[kind];
     if (kind < 4) {
       const isNear = d2 < near2, m = d2 < CLOSE2 ? set.close : isNear ? set.near : set.far, rr = r * 1.22, ry = kind === 3 ? 0.62 : kind === 1 ? 1.15 : 0.95;
@@ -624,6 +626,7 @@ function pick(e) {
 }
 let lastMove = 0;
 renderer.domElement.addEventListener('pointermove', e => {
+  if (ADV) return;
   if (e.pointerType !== 'mouse') return;
   const now = performance.now(); if (now - lastMove < 40) return; lastMove = now;
   const s = pick(e), id = s ? s.g.id : null;
@@ -633,6 +636,7 @@ renderer.domElement.addEventListener('pointermove', e => {
 let downAt = null;
 renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY, performance.now()]; });
 renderer.domElement.addEventListener('pointerup', e => {
+  if (ADV) return;
   if (!downAt) return; const [x, y, t] = downAt; downAt = null;
   if (Math.hypot(e.clientX - x, e.clientY - y) > 6 || performance.now() - t > 600) return;
   const s = pick(e); if (s) select(s.g.id); else if (selected != null) closeCard();
@@ -669,6 +673,7 @@ function select(id) {
   $('#tFlood').onchange = e => toggleFlood(e.target.checked);
   $('#flood').oninput = e => { if (!$('#tFlood').checked) { $('#tFlood').checked = true; toggleFlood(true); } setFlood(+e.target.value); };
   $('#floodPlay').onclick = playFlood;
+  $('#advBtn').onclick = () => openAdventure(null);
   if (isMobile) $('#side').classList.add('closed');
 }
 function closeCard() { card.classList.remove('open'); card.setAttribute('aria-hidden', 'true'); selected = null; applyStreamState(); }
@@ -720,10 +725,11 @@ function openStreamCard(g) {
     ${g.texto && g.texto.length ? `<h3>Sobre o igarapé</h3>${g.texto.map(t => `<p>${esc(t)}</p>`).join('')}` : ''}
     <h3>Perfil longitudinal</h3><div class="profile">${profileSVG(g)}</div>
     ${tabela}
-    <button class="fly" id="flyBtn">◎ Centralizar no mapa</button>
+    <div class="card-btns"><button class="fly" id="flyBtn">◎ Centralizar no mapa</button>${main ? '<button class="fly adv" id="advHere">🎮 Aventura neste igarapé</button>' : ''}</div>
     <div class="src">Extensão, cotas, sinuosidade e declividade calculadas no MDE de 1 m${g.campo && g.campo.length ? '; largura, profundidade e substrato medidos em campo (PIBIC 2019–2020)' : ''}.</div>`;
   cardBody.querySelectorAll('.gallery img').forEach(im => im.onclick = () => openLightbox(g.fotos, +im.dataset.i));
   $('#flyBtn').onclick = () => flyToStream(g);
+  const ab = $('#advHere'); if (ab) ab.onclick = () => openAdventure(g.id);
   card.classList.add('open'); card.setAttribute('aria-hidden', 'false'); card.scrollTop = 0;
 }
 
@@ -782,6 +788,7 @@ function bindUI() {
   $('#tFlood').onchange = e => toggleFlood(e.target.checked);
   $('#flood').oninput = e => { if (!$('#tFlood').checked) { $('#tFlood').checked = true; toggleFlood(true); } setFlood(+e.target.value); };
   $('#floodPlay').onclick = playFlood;
+  $('#advBtn').onclick = () => openAdventure(null);
   if (isMobile) $('#side').classList.add('closed');
 }
 function setExag(v) {
@@ -792,11 +799,140 @@ function setExag(v) {
 }
 
 /* =================================================================== laço */
+let ADV = null;
+
+// ---- API para o modo aventura (carregado sob demanda)
+const ADVAPI = {
+  THREE, scene, camera, renderer, controls, heightAt, toScene,
+  get EXAG() { return EXAG; }, get DATA() { return DATA; }, get LINES() { return LINES; }, get META() { return META; }, get ZB() { return ZB; },
+  setExag: v => { $('#exag').value = v; $('#exagVal').textContent = fmt(v, 1).replace(',0', '') + '×'; setExag(v); },
+  placeTrees, setADV: a => { ADV = a; }, labelsEl, closeCard, isMobile,
+  setFog: (n, f, c) => { scene.fog.near = n; scene.fog.far = f; if (c) { scene.fog.color.set(c); } },
+  home: HOME, streams: () => streams,
+  enter: advEnter, exit: advExit, sun, get streamMat() { return streamAdvMat; },
+  sunFollow: (x, y, z) => { sun.position.set(x - 60, y + 110, z - 45); sun.target.position.set(x, y, z); },
+  valid: (x, y) => { const { W, H, L, R, B, T, CX, CY } = META; const i = Math.floor((x + CX - L) / (R - L) * W), j = Math.floor((T - (y + CY)) / (T - B) * H); return i >= 0 && j >= 0 && i < W && j < H && VALIDG[j * W + i] === 1; }
+};
+// chão de floresta (serapilheira) gerado por código, usado no modo aventura
+let litterMat = null, advSaved = null;
+function makeLitter() {
+  const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d');
+  x.fillStyle = '#463a2b'; x.fillRect(0, 0, 512, 512);
+  const pal = ['#6a4e34', '#755a3c', '#5c4430', '#86684a', '#4a3a28', '#7d6a48', '#574632', '#8f7452', '#56603a', '#3f4a2c'];
+  let seed = 7; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 1900; i++) {
+    const px = r() * 512, py = r() * 512, w = 5 + r() * 13, h = w * (0.35 + r() * 0.25), a = r() * Math.PI;
+    for (const [ox, oy] of [[0, 0], [512, 0], [-512, 0], [0, 512], [0, -512]]) {
+      x.save(); x.translate(px + ox, py + oy); x.rotate(a);
+      x.fillStyle = pal[Math.floor(r() * (i % 9 === 0 ? 10 : 8))]; x.globalAlpha = 0.75 + r() * 0.25;
+      x.beginPath(); x.ellipse(0, 0, w, h, 0, 0, Math.PI * 2); x.fill();
+      x.strokeStyle = 'rgba(30,20,10,.35)'; x.lineWidth = 0.8; x.beginPath(); x.moveTo(-w, 0); x.lineTo(w, 0); x.stroke();
+      x.restore();
+    }
+  }
+  x.globalAlpha = 1; x.strokeStyle = 'rgba(40,28,16,.7)';
+  for (let i = 0; i < 60; i++) { x.lineWidth = 1 + r() * 2; x.beginPath(); const px = r() * 512, py = r() * 512, a = r() * 6.28, l = 15 + r() * 40; x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set((META.R - META.L) / 4, (META.T - META.B) / 4); t.anisotropy = MAXANI;
+  const m = new THREE.MeshLambertMaterial({ map: t });
+  // variação de grande escala para quebrar a repetição da textura
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vGW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = position.xz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec2 vGW;
+float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i),gh(i+vec2(1,0)),f.x),mix(gh(i+vec2(0,1)),gh(i+vec2(1,1)),f.x),f.y); }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+float big = gn(vGW * 0.06) * 0.6 + gn(vGW * 0.21) * 0.4;
+diffuseColor.rgb *= 0.72 + 0.5 * big;
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.85, 1.0, 0.8), smoothstep(0.55, 0.8, gn(vGW * 0.11 + 7.)));`);
+  };
+  return m;
+}
+function makeBark() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 512; const x = c.getContext('2d');
+  x.fillStyle = '#8b8175'; x.fillRect(0, 0, 256, 512);
+  let seed = 11; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 380; i++) { x.fillStyle = ['#6f6559', '#9d9487', '#5f574c', '#a9a295', '#7b7266'][Math.floor(r() * 5)]; x.globalAlpha = 0.5 + r() * 0.5; x.fillRect(r() * 256, r() * 512, 2 + r() * 5, 20 + r() * 90); }
+  for (let i = 0; i < 70; i++) { x.fillStyle = ['#b9c2a2', '#cfd3c0', '#9fae8a', '#d8d2b8'][Math.floor(r() * 4)]; x.globalAlpha = 0.35 + r() * 0.4; x.beginPath(); x.ellipse(r() * 256, r() * 512, 6 + r() * 22, 4 + r() * 14, r() * 3, 0, 7); x.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 5); return t;
+}
+const streamAdvMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  uniforms: { uTime: { value: 0 }, uSun: { value: new THREE.Vector3(-60, 110, -45).normalize() } },
+  vertexShader: `attribute float along; attribute float across; varying float vA; varying float vC; varying vec3 vW;
+    void main(){ vA = along; vC = across; vec4 w = modelMatrix * vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  fragmentShader: `uniform float uTime; uniform vec3 uSun; varying float vA; varying float vC; varying vec3 vW;
+    float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+    float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(h2(i),h2(i+vec2(1,0)),f.x),mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x),f.y); }
+    void main(){
+      float c = abs(vC - .5) * 2.;
+      float edge = 1. - smoothstep(.55, 1., c);
+      vec2 q = vec2(vC * 5., vA * .55 - uTime * 1.1);
+      float r = n2(q) * .6 + n2(q * 2.7 + 3.1) * .4;
+      vec3 N = normalize(vec3((r - .5) * .5, 1., (n2(q + .7) - .5) * .5));
+      vec3 V = normalize(cameraPosition - vW);
+      float fres = .04 + .96 * pow(1. - max(dot(N, V), 0.), 4.);
+      vec3 deep = vec3(.035, .028, .014), shallow = vec3(.16, .12, .06);
+      vec3 col = mix(deep, shallow, smoothstep(.45, 1., c));
+      vec3 refl = mix(vec3(.07, .09, .07), vec3(.3, .37, .36), smoothstep(.55, .95, r));
+      col = mix(col, refl, fres * .75);
+      vec3 R = reflect(-V, N); col += vec3(1., .95, .8) * pow(max(dot(R, uSun), 0.), 120.) * 1.6;
+      col += vec3(.5, .55, .5) * smoothstep(.9, .99, n2(q * 3.3 + 1.7)) * .08 * (1. - c);
+      gl_FragColor = vec4(col, edge * mix(.75, .95, 1. - c));
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+});
+let barkTex = null;
+function advEnter() {
+  if (!litterMat) litterMat = makeLitter();
+  advSaved = { mats: chunks.map(m => m.material), lines: Object.fromEntries(Object.entries(lines).map(([k, v]) => [k, v.visible])), water: water ? water.visible : false };
+  chunks.forEach(m => { m.material = litterMat; m.receiveShadow = true; });
+  for (const k in lines) lines[k].visible = false;
+  // sombras e casca das árvores
+  if (!barkTex) barkTex = makeBark();
+  trunkMat.map = barkTex; trunkMat.color.set('#ffffff');
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  sun.castShadow = true; const S = sun.shadow; S.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
+  Object.assign(S.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 400 }); S.camera.updateProjectionMatrix(); S.bias = -0.0006; S.normalBias = 0.6;
+  scene.add(sun.target);
+  for (const k in treeSets) { const arr = k === 'trunk' ? [treeSets.trunk] : [treeSets[k].close, treeSets[k].near].filter(Boolean); arr.forEach(m => m.castShadow = true); }
+  for (const m of [crownMat, plantMat, trunkMat, litterMat]) m.needsUpdate = true;
+  TREE_MAX2 = 460 * 460;
+  if (water) water.visible = false;
+  for (const s of streams) s.meshes.forEach((m, i) => {
+    const kind = i % 3; // 0 água, 1 brilho, 2 área de clique
+    if (kind === 1) m.visible = false;
+    if (kind === 0) { m.visible = true; m.position.y = -0.85; m.userData.mat = m.material; m.material = streamAdvMat; m.renderOrder = 2; }
+  });
+}
+function advExit() {
+  if (!advSaved) return;
+  chunks.forEach((m, i) => { m.material = advSaved.mats[i]; m.receiveShadow = false; });
+  renderer.shadowMap.enabled = false; sun.castShadow = false; trunkMat.map = null; trunkMat.color.set('#6b5a48');
+  sun.position.set(-1400, 2600, -1100); sun.target.position.set(0, 0, 0);
+  for (const k in treeSets) { const arr = k === 'trunk' ? [treeSets.trunk] : [treeSets[k].close, treeSets[k].near].filter(Boolean); arr.forEach(m => m.castShadow = false); }
+  for (const m of [crownMat, plantMat, trunkMat]) m.needsUpdate = true;
+  TREE_MAX2 = Infinity;
+  for (const k in lines) lines[k].visible = advSaved.lines[k];
+  if (water) water.visible = advSaved.water;
+  for (const s of streams) s.meshes.forEach((m, i) => { if (i % 3 === 0) { m.position.y = 0; if (m.userData.mat) m.material = m.userData.mat; } if (i % 3 !== 2) m.visible = $('#tStreams').checked && !(i % 3 === 1 && water && water.visible); });
+  advSaved = null;
+}
+async function openAdventure(id) {
+  closeCard(); $('#side').classList.add('closed');
+  const m = await import('./adventure.js?v=2');
+  m.open(ADVAPI, id);
+}
 const clock = new THREE.Clock(), compass = $('#compassRose');
 $('#compass').onclick = () => { const t = controls.target.clone(), d = camera.position.distanceTo(t); flyTo(t, d, 0, controls.getPolarAngle()); };
+const STILL = new URLSearchParams(location.search).has('still');
 function loop(now) {
-  requestAnimationFrame(loop);
+  if (!STILL) requestAnimationFrame(loop);
   waterUniforms.uTime.value = clock.getElapsedTime(); waterMat.uniforms.uTime.value = waterUniforms.uTime.value;
+  const dt = Math.min(0.05, Math.max(0, (now - (loop.last || now)) / 1000)); loop.last = now;
+  if (ADV) { ADV.update(dt, now); renderer.render(scene, camera); return; }
   if (tween) tween(now);
   controls.update();
   compass.style.transform = `rotate(${controls.getAzimuthalAngle()}rad)`;
@@ -833,4 +969,4 @@ addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; cam
   } catch (err) { console.error(err); step(100, 'Erro ao carregar: ' + err.message); }
 })();
 // atalho para links diretos: #igarape-<id>
-window.UFAM3D = { select, view: (x, y, dist, pol = 1.1) => { tween = null; const t = toScene(x, y, heightAt(x, y)); controls.target.copy(t); camera.position.copy(t.clone().add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(dist, pol, Math.PI * 0.85)))); placeTrees(true); } };
+window.UFAM3D = { select, view: (x, y, dist, pol = 1.1, az = Math.PI * 0.85) => { tween = null; const t = toScene(x, y, heightAt(x, y)); controls.target.copy(t); camera.position.copy(t.clone().add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(dist, pol, az)))); controls.update(); placeTrees(true); }, frame: t => { waterUniforms.uTime.value = t || 3; waterMat.uniforms.uTime.value = t || 3; controls.update(); compass.style.transform = `rotate(${controls.getAzimuthalAngle()}rad)`; renderer.render(scene, camera); updateLabels(); }, flood: v => { $('#tFlood').checked = true; toggleFlood(true); $('#flood').value = v; setFlood(v); return $('#floodInfo').innerText; }, base: b => setBase(b), trees: on => treesVisible(on), dens: d => { density = d; placeTrees(true); } };
