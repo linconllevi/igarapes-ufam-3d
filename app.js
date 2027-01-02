@@ -487,6 +487,7 @@ function placeTrees(force) {
     if (kind < 4 && hv < 0.025) _c.lerp(FLUSH[k % 4], 0.55); // copas com folhas novas / floridas
     const dx = x - cam.x, dz = -y - cam.z, dy = base - cam.y, d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > TREE_MAX2) continue;
+    if (CBLOCK && campusAt(x, y)) continue;
     const set = treeSets[kind];
     if (kind < 4) {
       const isNear = d2 < near2, m = d2 < CLOSE2 ? set.close : isNear ? set.near : set.far, rr = r * 1.22, ry = kind === 3 ? 0.62 : kind === 1 ? 1.15 : 0.95;
@@ -585,6 +586,137 @@ function applyStreamState() {
 }
 function toggleStreams(on) { for (const s of streams) for (const m of s.meshes) m.visible = on; labelsVisible.streams = on; }
 
+/* =================================================================== campus: estradas, trilhas e prédios */
+let CAMPUS = null, campusGroup = null, CBLOCK = null, CBW = 0, CBH = 0;
+const CB_RES = 2; // m por célula da máscara de bloqueio
+function campusTex(kind) {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 512; const x = c.getContext('2d');
+  let seed = kind.length * 97 + 13; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const speck = (n, cols, a0, a1, s0, s1) => { for (let i = 0; i < n; i++) { x.globalAlpha = a0 + r() * (a1 - a0); x.fillStyle = cols[Math.floor(r() * cols.length)]; const s = s0 + r() * (s1 - s0); x.fillRect(r() * 128, r() * 512, s, s); } x.globalAlpha = 1; };
+  if (kind === 'T' || kind === 'S') { // asfalto
+    x.fillStyle = '#3b3d40'; x.fillRect(0, 0, 128, 512); speck(5000, ['#2c2e31', '#4a4c50', '#56585c', '#34363a'], 0.4, 0.9, 1, 2.5);
+    for (let i = 0; i < 6; i++) { x.strokeStyle = 'rgba(20,20,22,.35)'; x.lineWidth = 1 + r() * 2; x.beginPath(); const y0 = r() * 512; x.moveTo(r() * 128, y0); x.lineTo(r() * 128, y0 + 20 + r() * 60); x.stroke(); }
+    x.fillStyle = 'rgba(235,235,225,.85)'; x.fillRect(5, 0, 3, 512); x.fillRect(120, 0, 3, 512);
+    if (kind === 'T') { x.fillStyle = 'rgba(240,196,40,.9)'; for (let y = 0; y < 512; y += 128) x.fillRect(62, y, 4, 64); }
+  } else if (kind === 'Sp') { // bloquete
+    x.fillStyle = '#8d877c'; x.fillRect(0, 0, 128, 512);
+    for (let y = 0; y < 512; y += 16) for (let i = 0; i < 128; i += 24) { x.fillStyle = ['#9a9488', '#857f74', '#a39d90', '#7c766b'][Math.floor(r() * 4)]; x.fillRect(i + ((y / 16) % 2) * 12 + 1, y + 1, 22, 14); }
+  } else if (kind === 'F') { // calçada de concreto
+    x.fillStyle = '#b9b5ac'; x.fillRect(0, 0, 128, 512); speck(3000, ['#a9a59c', '#c6c2b9', '#9d998f'], 0.3, 0.8, 1, 2);
+    x.fillStyle = 'rgba(80,80,80,.35)'; for (let y = 0; y < 512; y += 64) x.fillRect(0, y, 128, 2);
+  } else { // trilha de terra
+    x.fillStyle = '#6e5437'; x.fillRect(0, 0, 128, 512); speck(4000, ['#5c452c', '#7d6040', '#8a6d4b', '#4d3a25'], 0.4, 0.9, 1, 4);
+    speck(300, ['#3d4a26', '#56602f', '#6b5a3a'], 0.5, 0.9, 3, 7);
+    const g = x.createLinearGradient(0, 0, 128, 0); g.addColorStop(0, 'rgba(60,72,36,.85)'); g.addColorStop(0.22, 'rgba(60,72,36,0)'); g.addColorStop(0.78, 'rgba(60,72,36,0)'); g.addColorStop(1, 'rgba(60,72,36,.85)'); x.fillStyle = g; x.fillRect(0, 0, 128, 512);
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = MAXANI; return t;
+}
+function wallTex() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 128; const x = c.getContext('2d');
+  x.fillStyle = '#e9e4d8'; x.fillRect(0, 0, 256, 128);
+  x.fillStyle = '#8c8578'; x.fillRect(0, 118, 256, 10); // rodapé
+  for (let i = 0; i < 4; i++) { const wx = 14 + i * 62; x.fillStyle = '#2f3b42'; x.fillRect(wx, 38, 40, 42); x.fillStyle = 'rgba(160,190,205,.35)'; x.fillRect(wx + 2, 40, 17, 38); x.fillStyle = '#d8d2c4'; x.fillRect(wx + 19, 38, 2, 42); x.fillRect(wx - 2, 80, 44, 4); }
+  const g = x.createLinearGradient(0, 0, 0, 128); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(70,60,40,.18)'); x.fillStyle = g; x.fillRect(0, 0, 256, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = MAXANI; return t;
+}
+const ROADW = { T: 8, S: 5, Sp: 4, F: 2.2, P: 1.8 }, ROADLIFT = { T: 0.35, S: 0.33, Sp: 0.31, F: 0.3, P: 0.25 };
+let campusMats = null;
+function roadGeo(pts, width, lift, rep) {
+  const n = pts.length, pos = [], uv = [], idx = []; let d = 0;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1]; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+    if (i > 0) d += Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
+    const nx = -ty * width / 2, ny = tx * width / 2, zc = heightAt(p[0], p[1]);
+    const yA = (Math.max(zc, heightAt(p[0] + nx, p[1] + ny)) - ZB) * EXAG + lift, yB = (Math.max(zc, heightAt(p[0] - nx, p[1] - ny)) - ZB) * EXAG + lift;
+    pos.push(p[0] + nx, yA, -(p[1] + ny), p[0] - nx, yB, -(p[1] - ny)); uv.push(0, d / rep, 1, d / rep);
+    if (i < n - 1) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+  }
+  return { pos, uv, idx };
+}
+function mergeGeo(parts) {
+  const pos = [], uv = [], idx = []; let off = 0;
+  for (const p of parts) { pos.push(...p.pos); uv.push(...p.uv); for (const i of p.idx) idx.push(i + off); off += p.pos.length / 3; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere(); return g;
+}
+function buildingParts(b) {
+  const P = b.p[0][0] === b.p[b.p.length - 1][0] && b.p[0][1] === b.p[b.p.length - 1][1] ? b.p.slice(0, -1) : b.p.slice();
+  let zmin = Infinity, zmax = -Infinity; for (const p of P) { const z = heightAt(p[0], p[1]); zmin = Math.min(zmin, z); zmax = Math.max(zmax, z); }
+  const y0 = (zmin - ZB) * EXAG - 0.6, yb = (zmax - ZB) * EXAG + 0.2, y1 = yb + b.h;
+  const walls = { pos: [], uv: [], idx: [] }, roof = { pos: [], uv: [], idx: [] };
+  // sentido anti-horário visto de cima (x, -y)
+  let area = 0; for (let i = 0; i < P.length; i++) { const a = P[i], c = P[(i + 1) % P.length]; area += a[0] * c[1] - c[0] * a[1]; }
+  if (area < 0) P.reverse();
+  if (!b.cov) for (let i = 0; i < P.length; i++) {
+    const a = P[i], c = P[(i + 1) % P.length], L = Math.hypot(c[0] - a[0], c[1] - a[1]), k = walls.pos.length / 3, u = L / 11;
+    walls.pos.push(a[0], y0, -a[1], c[0], y0, -c[1], c[0], y1, -c[1], a[0], y1, -a[1]);
+    walls.uv.push(0, (y0 - yb) / 4.2, u, (y0 - yb) / 4.2, u, b.h / 4.2, 0, b.h / 4.2);
+    walls.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
+  }
+  if (b.pav && P.length === 4) { // telhado de duas águas ao longo do eixo maior
+    let [A, B, C, D] = P; if (Math.hypot(B[0] - A[0], B[1] - A[1]) < Math.hypot(C[0] - B[0], C[1] - B[1])) [A, B, C, D] = [B, C, D, A];
+    const o = 0.7, mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], cx = (A[0] + C[0]) / 2, cy = (A[1] + C[1]) / 2;
+    const ex = p => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy); return [p[0] + dx / l * o, p[1] + dy / l * o]; };
+    const a = ex(A), bb = ex(B), c = ex(C), d = ex(D), m1 = mid(a, d), m2 = mid(bb, c), yr = y1 + 1.3, ye = y1 - 0.15, L = Math.hypot(bb[0] - a[0], bb[1] - a[1]) / 4;
+    const quad = (p, q, r, s, yp, yq, yr2, ys) => { const k = roof.pos.length / 3; roof.pos.push(p[0], yp, -p[1], q[0], yq, -q[1], r[0], yr2, -r[1], s[0], ys, -s[1]); roof.uv.push(0, 0, L, 0, L, 1, 0, 1); roof.idx.push(k, k + 2, k + 1, k, k + 3, k + 2); };
+    quad(a, bb, m2, m1, ye, ye, yr, yr); quad(c, d, m1, m2, ye, ye, yr, yr);
+    // oitões
+    for (const [p, q, m] of [[d, a, m1], [bb, c, m2]]) { const k = walls.pos.length / 3; walls.pos.push(p[0], y1, -p[1], q[0], y1, -q[1], m[0], yr, -m[1]); walls.uv.push(0.02, 0.05, 0.08, 0.05, 0.05, 0.1); walls.idx.push(k, k + 1, k + 2); }
+  } else {
+    const shape = P.map(p => new THREE.Vector2(p[0], p[1])); const tri = THREE.ShapeUtils.triangulateShape(shape, []);
+    const k = roof.pos.length / 3; for (const p of P) { roof.pos.push(p[0], y1, -p[1]); roof.uv.push(p[0] / 6, p[1] / 6); }
+    for (const t of tri) roof.idx.push(k + t[0], k + t[2], k + t[1]);
+    if (b.cov) for (const p of P) { // pilares da cobertura
+      const q = { pos: [], uv: [], idx: [] }; const s = 0.25;
+      for (const [dx, dy] of [[-s, -s], [s, -s], [s, s], [-s, s]]) q.pos.push(p[0] + dx, 0, 0);
+      const kk = walls.pos.length / 3; const c4 = [[-s, -s], [s, -s], [s, s], [-s, s]];
+      for (let i = 0; i < 4; i++) { const a = c4[i], c = c4[(i + 1) % 4], k2 = walls.pos.length / 3; walls.pos.push(p[0] + a[0], y0, -(p[1] + a[1]), p[0] + c[0], y0, -(p[1] + c[1]), p[0] + c[0], y1, -(p[1] + c[1]), p[0] + a[0], y1, -(p[1] + a[1])); walls.uv.push(0.02, 0.9, 0.03, 0.9, 0.03, 0.95, 0.02, 0.95); walls.idx.push(k2, k2 + 1, k2 + 2, k2, k2 + 2, k2 + 3); }
+    }
+  }
+  return { walls, roof, cov: b.cov };
+}
+function buildCampus() {
+  if (!CAMPUS) return;
+  if (campusGroup) { scene.remove(campusGroup); campusGroup.traverse(o => o.geometry && o.geometry.dispose()); }
+  if (!campusMats) campusMats = {
+    road: Object.fromEntries(['T', 'S', 'Sp', 'F', 'P'].map(k => [k, new THREE.MeshLambertMaterial({ map: campusTex(k), polygonOffset: true, polygonOffsetFactor: -2 - (k === 'T' ? 2 : 0), polygonOffsetUnits: -2 })])),
+    wall: new THREE.MeshLambertMaterial({ map: wallTex(), side: THREE.DoubleSide }),
+    roof: new THREE.MeshLambertMaterial({ color: '#8e8a84', side: THREE.DoubleSide }),
+    roofPav: new THREE.MeshLambertMaterial({ color: '#8a5a44', side: THREE.DoubleSide }),
+    roofCov: new THREE.MeshLambertMaterial({ color: '#e6e8ea', side: THREE.DoubleSide })
+  };
+  campusGroup = new THREE.Group(); campusGroup.name = 'campus';
+  const byK = {};
+  for (const r of CAMPUS.roads) (byK[r.k] = byK[r.k] || []).push(roadGeo(r.p, ROADW[r.k], ROADLIFT[r.k], r.k === 'P' ? 6 : ROADW[r.k] * 4));
+  for (const k in byK) { const m = new THREE.Mesh(mergeGeo(byK[k]), campusMats.road[k]); m.receiveShadow = true; m.renderOrder = 1; campusGroup.add(m); }
+  const W = [], R = [], RP = [], RC = [];
+  for (const b of CAMPUS.bld) { const p = buildingParts(b); W.push(p.walls); (b.cov ? RC : b.pav ? RP : R).push(p.roof); }
+  for (const [parts, mat] of [[W, campusMats.wall], [R, campusMats.roof], [RP, campusMats.roofPav], [RC, campusMats.roofCov]]) {
+    if (!parts.length) continue; const m = new THREE.Mesh(mergeGeo(parts), mat); m.castShadow = m.receiveShadow = true; campusGroup.add(m);
+  }
+  campusGroup.visible = $('#tTrilha').checked; scene.add(campusGroup);
+}
+// máscara: 1 = estrada/trilha, 2 = prédio (árvores e vegetação não nascem aí)
+function buildCampusBlock() {
+  const { L, R, B, T, CX, CY } = META; CBW = Math.ceil((R - L) / CB_RES); CBH = Math.ceil((T - B) / CB_RES);
+  const c = document.createElement('canvas'); c.width = CBW; c.height = CBH; const x = c.getContext('2d');
+  const P = p => [(p[0] + CX - L) / CB_RES, (T - (p[1] + CY)) / CB_RES];
+  x.lineCap = x.lineJoin = 'round'; x.strokeStyle = '#ff0000';
+  for (const r of CAMPUS.roads) { if (r.k === 'P') continue; x.lineWidth = (ROADW[r.k] + 3) / CB_RES; x.beginPath(); r.p.forEach((p, i) => { const q = P(p); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }); x.stroke(); }
+  x.strokeStyle = '#ff0000'; x.lineWidth = 2.5 / CB_RES;
+  for (const r of CAMPUS.roads) { if (r.k !== 'P') continue; x.beginPath(); r.p.forEach((p, i) => { const q = P(p); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }); x.stroke(); }
+  x.fillStyle = '#00ff00'; x.strokeStyle = '#00ff00'; x.lineWidth = 3 / CB_RES;
+  for (const b of CAMPUS.bld) { x.beginPath(); b.p.forEach((p, i) => { const q = P(p); i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]); }); x.closePath(); x.fill(); x.stroke(); }
+  const d = x.getImageData(0, 0, CBW, CBH).data; CBLOCK = new Uint8Array(CBW * CBH);
+  for (let i = 0; i < CBW * CBH; i++) CBLOCK[i] = d[i * 4 + 1] > 100 ? 2 : d[i * 4] > 100 ? 1 : 0;
+}
+function campusAt(x, y) {
+  if (!CBLOCK) return 0; const { L, T, CX, CY } = META;
+  const i = Math.floor((x + CX - L) / CB_RES), j = Math.floor((T - (y + CY)) / CB_RES);
+  return i < 0 || j < 0 || i >= CBW || j >= CBH ? 0 : CBLOCK[j * CBW + i];
+}
+
 /* =================================================================== linhas */
 let lines = {}, LINES;
 function buildLines() {
@@ -606,7 +738,7 @@ function buildLines() {
   lines.vias = mk(LINES.vias, '#f8fafc', 1.5, false);
   lines.trilha = mk(LINES.trilha, '#fb923c', 1.5, true);
   lines.ufam.visible = $('#tUfam').checked;
-  lines.vias.visible = lines.trilha.visible = $('#tTrilha').checked;
+  lines.vias.visible = lines.trilha.visible = false;
 }
 
 /* =================================================================== rótulos */
@@ -809,7 +941,7 @@ function bindUI() {
   $('#tStreams').onchange = e => toggleStreams(e.target.checked);
   $('#tNasc').onchange = e => labelsVisible.nasc = e.target.checked;
   $('#tUfam').onchange = e => lines.ufam.visible = e.target.checked;
-  $('#tTrilha').onchange = e => lines.vias.visible = lines.trilha.visible = e.target.checked;
+  $('#tTrilha').onchange = e => { if (campusGroup) campusGroup.visible = e.target.checked; };
   const ex = $('#exag');
   ex.oninput = () => { $('#exagVal').textContent = fmt(+ex.value, 1).replace(',0', '') + '×'; };
   ex.onchange = () => setExag(+ex.value);
@@ -829,7 +961,7 @@ function setExag(v) {
   const k = v / EXAG; EXAG = v;
   terrainGroup.scale.y = EXAG; plate.position.y = -8 * EXAG - 1; if (water) water.position.y = (floodLevel - ZB) * EXAG;
   controls.target.y *= k; camera.position.y *= k;
-  placeTrees(true); buildStreams(); buildLines();
+  placeTrees(true); buildStreams(); buildLines(); buildCampus();
 }
 
 /* =================================================================== laço */
@@ -845,7 +977,8 @@ const ADVAPI = {
   home: HOME, streams: () => streams,
   enter: advEnter, exit: advExit, sun, get streamMat() { return streamAdvMat; },
   sunFollow: (x, y, z) => { sun.position.set(x - 60, y + 110, z - 45); sun.target.position.set(x, y, z); },
-  valid: (x, y) => { const { W, H, L, R, B, T, CX, CY } = META; const i = Math.floor((x + CX - L) / (R - L) * W), j = Math.floor((T - (y + CY)) / (T - B) * H); return i >= 0 && j >= 0 && i < W && j < H && VALIDG[j * W + i] === 1; }
+  campusAt: (x, y) => campusAt(x, y),
+  valid: (x, y) => { if (campusAt(x, y) === 2) return false; const { W, H, L, R, B, T, CX, CY } = META; const i = Math.floor((x + CX - L) / (R - L) * W), j = Math.floor((T - (y + CY)) / (T - B) * H); return i >= 0 && j >= 0 && i < W && j < H && VALIDG[j * W + i] === 1; }
 };
 // chão de floresta (serapilheira) gerado por código, usado no modo aventura
 let litterMat = null, advSaved = null;
@@ -943,7 +1076,7 @@ function advExit() {
 }
 async function openAdventure(id) {
   closeCard(); $('#side').classList.add('closed');
-  const m = await import('./adventure.js?v=2');
+  const m = await import('./adventure.js?v=3');
   m.open(ADVAPI, id);
 }
 const clock = new THREE.Clock(), compass = $('#compassRose');
@@ -974,14 +1107,14 @@ addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; cam
     await loadLayer('sat', p => step(30 + p * 35, 'Carregando a imagem de satélite'));
     applyLayer('sat');
     step(68, 'Plantando a floresta');
-    const [treesBuf, data, lin] = await Promise.all([fetch('data/trees.bin').then(r => r.arrayBuffer()), fetch('data/igarapes.json').then(r => r.json()), fetch('data/linhas.json').then(r => r.json())]);
-    DATA = data; LINES = lin;
+    const [treesBuf, data, lin, campus] = await Promise.all([fetch('data/trees.bin').then(r => r.arrayBuffer()), fetch('data/igarapes.json').then(r => r.json()), fetch('data/linhas.json').then(r => r.json()), fetch('data/campus.json').then(r => r.json())]);
+    DATA = data; LINES = lin; CAMPUS = campus; buildCampusBlock();
     { let sx = 0, sy = 0, n = 0; for (const part of lin.ufam) for (const p of part) { sx += p[0]; sy += p[1]; n++; } UC = [sx / n, sy / n]; }
     camera.position.set(0, 2600, 3600); controls.target.set(0, 0, 0);
     await new Promise(r => setTimeout(r, 20));
     buildTrees(treesBuf);
     step(88, 'Traçando os igarapés');
-    buildStreams(); buildLines(); buildLabels(); buildList(); bindUI(); buildUfamMask(); setFlood(floodLevel);
+    buildStreams(); buildLines(); buildCampus(); buildLabels(); buildList(); bindUI(); buildUfamMask(); setFlood(floodLevel);
     $('#legend').innerHTML = LEG.sat();
     step(100, 'Pronto');
     requestAnimationFrame(loop);

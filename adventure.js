@@ -395,7 +395,7 @@ function placeUndergrowth() {
   for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
     const h = hash(i, j); if (h > 0.62) continue;
     const x = (i + hash(i, j, 1)) * cell, y = (j + hash(i, j, 2)) * cell;
-    if ((x - G.px) ** 2 + (y - G.py) ** 2 > R * R || !A.valid(x, y)) continue;
+    if ((x - G.px) ** 2 + (y - G.py) ** 2 > R * R || !A.valid(x, y) || (A.campusAt && A.campusAt(x, y))) continue;
     const dw = nearestOnLines(x, y); if (dw < 2.2) continue;
     o.position.set(x, ground(x, y) - 0.03, -y); o.rotation.set(0, hash(i, j, 3) * 6.28, 0);
     const s = 0.7 + hash(i, j, 4) * 0.9 * (dw < 15 ? 1.3 : 1);
@@ -411,7 +411,7 @@ function addLogs() {
   const bark = std('#6e5a44', { roughness: 0.95 }), moss = std('#56703a', { roughness: 1 });
   for (const P of G.lines) along(P, G.free ? 90 : 45, (x, y, nx, ny) => {
     const off = rnd(4, 14) * (Math.random() < 0.5 ? -1 : 1), lx = x + nx * off, ly = y + ny * off;
-    if (!A.valid(lx, ly)) return;
+    if (!A.valid(lx, ly) || (A.campusAt && A.campusAt(lx, ly))) return;
     const len = rnd(3, 8), r = rnd(0.12, 0.3), g = new T.Group();
     const log = new T.Mesh(new T.CylinderGeometry(r * 0.85, r, len, 12), bark); log.rotation.z = Math.PI / 2; g.add(log);
     const m = new T.Mesh(new T.CylinderGeometry(r * 0.87, r * 1.02, len * 0.6, 12, 1, true, -0.6, 1.2), moss); m.rotation.z = Math.PI / 2; g.add(m);
