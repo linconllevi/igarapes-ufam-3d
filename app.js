@@ -520,6 +520,121 @@ function treesVisible(on) { for (const k in treeSets) for (const m of [treeSets[
 /* =================================================================== igarapés */
 let DATA, streams = [], selected = null, hovered = null;
 const waterUniforms = { uTime: { value: 0 } };
+// ---- água dos igarapés: superfície plana no nível d'água, fluxo variável, folhas, brilho e ondulações que interferem
+const RIP_N = 12, ripples = Array.from({ length: RIP_N }, () => new THREE.Vector4(0, 0, -100, 0)); let ripK = 0;
+function addRipple(x, y, amp = 1) { ripples[ripK].set(x, -y, waterUniforms.uTime.value, amp); ripK = (ripK + 1) % RIP_N; }
+const igSun = { value: new THREE.Vector3(-0.45, 0.78, -0.42).normalize() };
+const igVS = `attribute float along; attribute float across; attribute float speed; attribute float hw;
+  varying float vA; varying float vC; varying float vS; varying float vHW; varying vec3 vW;
+  void main(){ vA = along; vC = across; vS = speed; vHW = hw; vec4 w = modelMatrix * vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+const igFS = `uniform float uTime; uniform vec3 uColor; uniform float uHi; uniform float uDim; uniform vec3 uSun; uniform vec4 uRip[${RIP_N}]; uniform float uAdv;
+  varying float vA; varying float vC; varying float vS; varying float vHW; varying vec3 vW;
+  float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+  float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(h2(i),h2(i+vec2(1,0)),f.x),mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x),f.y); }
+  float fbm(vec2 p){ float s = 0., a = .5; for(int i=0;i<4;i++){ s += a*n2(p); p = mat2(1.6,1.2,-1.2,1.6)*p; a *= .5; } return s; }
+  // altura das marolas num ponto do canal (coordenadas em metros, já deslocadas pelo fluxo)
+  float surf(vec2 q, float turb){ return fbm(q*vec2(1.1,2.2)) * .6 + fbm(q*vec2(3.3,5.) + 4.1) * .3 * (.6 + turb) + n2(q*vec2(9.,13.)) * .1 * turb; }
+  float leaf(vec2 q){ vec2 g = floor(q / vec2(2.6, 1.3)); vec2 f = fract(q / vec2(2.6, 1.3)) - .5; float r = h2(g); if (r > .28) return 0.;
+    float a = r * 40.; f = mat2(cos(a), -sin(a), sin(a), cos(a)) * (f + (vec2(h2(g+3.), h2(g+7.)) - .5) * .5); return smoothstep(.2, .16, length(f * vec2(1., 2.3))); }
+  void main(){
+    float c = vC * 2. - 1., ac = abs(c);
+    float prof = 1. - ac * ac;                       // mais rápido no meio, lento nas margens
+    float sp = vS * (.25 + .75 * prof);
+    vec2 q = vec2(vA, c * vHW);
+    // fluxo em duas fases (sem esticar a textura com o tempo)
+    float T = 3.0, t = uTime / T, p0 = fract(t), p1 = fract(t + .5), wb = abs(p0 - .5) * 2.;
+    vec2 qa = q - vec2(sp * p0 * T * 1.6, 0.), qb = q - vec2(sp * p1 * T * 1.6, 0.) + vec2(17.3, 3.1);
+    float turb = clamp(vS * 1.2 - .25, 0., 1.);
+    float e = .06;
+    float ha = surf(qa, turb), hb = surf(qb, turb), hh = mix(ha, hb, wb);
+    float hx = mix(surf(qa + vec2(e,0.), turb), surf(qb + vec2(e,0.), turb), wb) - hh;
+    float hy = mix(surf(qa + vec2(0.,e), turb), surf(qb + vec2(0.,e), turb), wb) - hh;
+    float amp = .05 + .22 * turb + .06 * (1. - prof);
+    vec3 N = normalize(vec3(-hx / e * amp, 1., -hy / e * amp));
+    // ondulações circulares (passos, gotas, peixes): somam e interferem entre si
+    vec2 gr = vec2(0.);
+    for (int i = 0; i < ${RIP_N}; i++) {
+      vec4 R = uRip[i]; float age = uTime - R.z; if (age < 0. || age > 4.5 || R.w <= 0.) continue;
+      vec2 d = vW.xz - R.xy; float r = length(d) + 1e-3;
+      float front = smoothstep(age * 1.7 + .35, age * 1.7 - .25, r);
+      float k = 9.;
+      float a = R.w * exp(-age * .9) * exp(-r * .35) * front;
+      gr += d / r * cos(k * r - age * 11.) * a * .9;
+    }
+    N = normalize(N + vec3(gr.x, 0., gr.y));
+    vec3 V = normalize(cameraPosition - vW);
+    float fres = .03 + .97 * pow(1. - max(dot(N, V), 0.), 5.);
+    // cor: água preta de igarapé (chá), rasa e dourada nas margens
+    float depthC = smoothstep(.15, .95, prof);
+    vec3 deep = vec3(.028, .02, .01), shallow = vec3(.16, .11, .05);
+    vec3 col = mix(shallow, deep, depthC);
+    col += vec3(.06, .045, .02) * (hh - .5) * (1. - depthC);          // fundo de areia/folhas visto pela água rasa
+    vec3 R3 = reflect(-V, N);
+    float gap = smoothstep(.55, .8, n2(vW.xz * .045 + R3.xz * 2.5)) * smoothstep(.3, .9, R3.y);   // clareiras no dossel refletidas
+    vec3 sky = mix(vec3(.035, .06, .035) + vec3(.03, .05, .02) * n2(vW.xz * .2 + R3.xz * 6.), vec3(.5, .6, .66), gap * mix(1., .35, uAdv * 0.));
+    col = mix(col, sky, fres * .75);
+    float lf = mix(leaf(qa), leaf(qb), wb) * (1. - turb * .8);
+    col = mix(col, vec3(.24, .13, .05) * (.7 + .6 * h2(floor(qa / vec2(2.6,1.3)))), lf * .9);
+    float spec = pow(max(dot(R3, uSun), 0.), 180.) * 2.2 + pow(max(dot(R3, uSun), 0.), 24.) * .12;
+    col += vec3(1., .94, .8) * spec * (1. - lf);
+    float foam = smoothstep(.62, .86, mix(fbm(qa * vec2(2.5, 6.)), fbm(qb * vec2(2.5, 6.)), wb)) * turb * (.4 + .6 * prof);
+    foam += smoothstep(.82, .98, ac) * .25 * turb;
+    col = mix(col, vec3(.86, .84, .76), clamp(foam, 0., .8));
+    col += vec3(.75, .8, .8) * clamp(length(gr) * .5, 0., .35);        // cristas das ondulações
+    // visto de longe, o traço fica azul para a rede de drenagem continuar legível
+    float far = smoothstep(260., 900., length(cameraPosition - vW)) * (1. - uAdv);
+    col = mix(col, uColor * 1.05, far);
+    col = mix(col, mix(col, vec3(.8, .95, 1.), .35), uHi * (.35 + .65 * far));
+    float a = mix(.82, .97, depthC) * mix(smoothstep(1., .62, ac), smoothstep(1., .8, ac), far);
+    gl_FragColor = vec4(col, a * uDim);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }`;
+function igMat(color) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: waterUniforms.uTime, uSun: igSun, uRip: { value: ripples }, uAdv: igAdv, uColor: { value: new THREE.Color(color) }, uHi: { value: 0 }, uDim: { value: 1 } },
+    vertexShader: igVS, fragmentShader: igFS, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+  });
+}
+const igAdv = { value: 0 };
+// faixa d'água: horizontal em cada seção, no nível d'água do ponto (pts[i][2]); as margens escavadas recortam a lâmina
+function waterGeo(pts, hwBase) {
+  const n = pts.length, pos = new Float32Array(n * 6), along = new Float32Array(n * 2), across = new Float32Array(n * 2), speed = new Float32Array(n * 2), hw = new Float32Array(n * 2), idx = [];
+  const dist = [0]; for (let i = 1; i < n; i++) dist.push(dist[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const L = dist[n - 1] || 1;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1]; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+    // declividade média em ~24 m define a velocidade (corredeiras x remansos)
+    let j0 = i, j1 = i; while (j0 > 0 && dist[i] - dist[j0] < 12) j0--; while (j1 < n - 1 && dist[j1] - dist[i] < 12) j1++;
+    const slope = Math.max(0, (pts[j0][2] - pts[j1][2]) / Math.max(1, dist[j1] - dist[j0]));
+    const wv = 0.75 + 0.5 * Math.sin(dist[i] * 0.045 + p[0] * 0.01) * Math.sin(dist[i] * 0.013);
+    const sp = Math.min(1.5, 0.12 + slope * 38) * (0.8 + 0.4 * Math.sin(dist[i] * 0.03 + 1.7));
+    const W = hwBase * (0.55 + 0.45 * Math.min(1, dist[i] / Math.min(400, L))) * wv + 1.5;
+    const nx = -ty * W, ny = tx * W, y = (p[2] - ZB) * EXAG - 0.03;
+    // a lâmina não flutua: nas bordas encosta no terreno se ele estiver abaixo do nível d'água
+    const yA = Math.min(y, (heightAt(p[0] + nx, p[1] + ny) - ZB) * EXAG + 0.04), yB = Math.min(y, (heightAt(p[0] - nx, p[1] - ny) - ZB) * EXAG + 0.04);
+    pos.set([p[0] + nx, yA, -(p[1] + ny), p[0] - nx, yB, -(p[1] - ny)], i * 6);
+    along.set([dist[i], dist[i]], i * 2); across.set([0, 1], i * 2); speed.set([sp, sp], i * 2); hw.set([W, W], i * 2);
+    if (i < n - 1) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  for (const [k, v] of [['along', along], ['across', across], ['speed', speed], ['hw', hw]]) g.setAttribute(k, new THREE.BufferAttribute(v, 1));
+  g.setIndex(idx); g.computeBoundingSphere(); return g;
+}
+// gotas, folhas e peixes fazendo ondulações perto de quem está olhando
+let ripT = 0;
+function ambientRipples(now) {
+  if (now - ripT < 380) return; ripT = now;
+  const cx = ADV ? camera.position.x : controls.target.x, cz = ADV ? camera.position.z : controls.target.z;
+  if (!ADV && camera.position.distanceTo(controls.target) > 450) return;
+  for (let tries = 0; tries < 6; tries++) {
+    const s = streams[Math.floor(Math.random() * streams.length)]; if (!s) return;
+    const line = [s.g.pts, ...(s.g.ramos || [])][0]; const p = line[Math.floor(Math.random() * line.length)];
+    if ((p[0] - cx) ** 2 + (-p[1] - cz) ** 2 < (ADV ? 60 : 160) ** 2) { addRipple(p[0] + (Math.random() - 0.5) * 2, p[1] + (Math.random() - 0.5) * 2, 0.25 + Math.random() * 0.5); return; }
+  }
+}
 const waterVS = `attribute float along; attribute float across; varying float vAlong; varying float vAcross;
   void main(){ vAlong=along; vAcross=across; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`;
 const waterFS = `uniform float uTime; uniform vec3 uColor; uniform float uHi; uniform float uDim; uniform float uGlow;
@@ -560,14 +675,14 @@ function buildStreams() {
     const main = g.tipo === 'principal', w = main ? 4.5 : 3;
     const uni = glow => ({ uTime: waterUniforms.uTime, uColor: { value: new THREE.Color(g.cor) }, uHi: { value: 0 }, uDim: { value: 1 }, uGlow: { value: glow ? 1 : 0 } });
     const mats = [
-      new THREE.ShaderMaterial({ uniforms: uni(false), vertexShader: waterVS, fragmentShader: waterFS, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+      igMat(g.cor),
       new THREE.ShaderMaterial({ uniforms: uni(true), vertexShader: waterVS, fragmentShader: waterFS, transparent: true, depthWrite: false, depthTest: false })
     ];
     const hitMat = new THREE.MeshBasicMaterial({ visible: false });
     const s = { g, main, meshes: [], water: [], hits: [] };
     for (const line of [g.pts, ...(g.ramos || [])]) {
       if (line.length < 2) continue;
-      const wm = new THREE.Mesh(ribbonGeo(line, w, 1.0), mats[0]); wm.renderOrder = 5;
+      const wm = new THREE.Mesh(waterGeo(line, main ? 2.4 : 1.6), mats[0]); wm.renderOrder = 5;
       const gm = new THREE.Mesh(ribbonGeo(line, w * 1.7, 1.2), mats[1]); gm.renderOrder = 6;
       const hm = new THREE.Mesh(ribbonGeo(line, 34, 3), hitMat); hm.userData.idx = i;
       scene.add(wm, gm, hm); s.meshes.push(wm, gm, hm); s.water.push(wm, gm); s.hits.push(hm);
@@ -975,7 +1090,7 @@ const ADVAPI = {
   placeTrees, setADV: a => { ADV = a; }, labelsEl, closeCard, isMobile,
   setFog: (n, f, c) => { scene.fog.near = n; scene.fog.far = f; if (c) { scene.fog.color.set(c); } },
   home: HOME, streams: () => streams,
-  enter: advEnter, exit: advExit, sun, get streamMat() { return streamAdvMat; },
+  enter: advEnter, exit: advExit, sun, streamMat: { uniforms: { uTime: { value: 0 } } }, ripple: addRipple,
   sunFollow: (x, y, z) => { sun.position.set(x - 60, y + 110, z - 45); sun.target.position.set(x, y, z); },
   campusAt: (x, y) => campusAt(x, y),
   valid: (x, y) => { if (campusAt(x, y) === 2) return false; const { W, H, L, R, B, T, CX, CY } = META; const i = Math.floor((x + CX - L) / (R - L) * W), j = Math.floor((T - (y + CY)) / (T - B) * H); return i >= 0 && j >= 0 && i < W && j < H && VALIDG[j * W + i] === 1; }
@@ -1053,12 +1168,12 @@ function advEnter() {
   scene.add(sun.target);
   for (const k in treeSets) { const arr = [treeSets[k].close, treeSets[k].near].filter(Boolean); arr.forEach(m => m.castShadow = true); }
   for (const m of [crownMat, plantMat, trunkMat, litterMat]) m.needsUpdate = true;
-  TREE_MAX2 = 460 * 460;
+  TREE_MAX2 = 460 * 460; igAdv.value = 1;
   if (water) water.visible = false;
   for (const s of streams) s.meshes.forEach((m, i) => {
     const kind = i % 3; // 0 água, 1 brilho, 2 área de clique
     if (kind === 1) m.visible = false;
-    if (kind === 0) { m.visible = true; m.position.y = -0.85; m.userData.mat = m.material; m.material = streamAdvMat; m.renderOrder = 2; }
+    if (kind === 0) { m.visible = true; }
   });
 }
 function advExit() {
@@ -1071,12 +1186,13 @@ function advExit() {
   TREE_MAX2 = Infinity;
   for (const k in lines) lines[k].visible = advSaved.lines[k];
   if (water) water.visible = advSaved.water;
-  for (const s of streams) s.meshes.forEach((m, i) => { if (i % 3 === 0) { m.position.y = 0; if (m.userData.mat) m.material = m.userData.mat; } if (i % 3 !== 2) m.visible = $('#tStreams').checked && !(i % 3 === 1 && water && water.visible); });
+  igAdv.value = 0;
+  for (const s of streams) s.meshes.forEach((m, i) => { if (i % 3 !== 2) m.visible = $('#tStreams').checked && !(i % 3 === 1 && water && water.visible); });
   advSaved = null;
 }
 async function openAdventure(id) {
   closeCard(); $('#side').classList.add('closed');
-  const m = await import('./adventure.js?v=3');
+  const m = await import('./adventure.js?v=4');
   m.open(ADVAPI, id);
 }
 const clock = new THREE.Clock(), compass = $('#compassRose');
@@ -1086,6 +1202,7 @@ function loop(now) {
   if (!STILL) requestAnimationFrame(loop);
   waterUniforms.uTime.value = clock.getElapsedTime(); waterMat.uniforms.uTime.value = waterUniforms.uTime.value;
   const dt = Math.min(0.05, Math.max(0, (now - (loop.last || now)) / 1000)); loop.last = now;
+  ambientRipples(now);
   if (ADV) { ADV.update(dt, now); renderer.render(scene, camera); return; }
   if (tween) tween(now);
   controls.update();
@@ -1123,4 +1240,4 @@ addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; cam
   } catch (err) { console.error(err); step(100, 'Erro ao carregar: ' + err.message); }
 })();
 // atalho para links diretos: #igarape-<id>
-window.UFAM3D = { select, view: (x, y, dist, pol = 1.1, az = Math.PI * 0.85) => { tween = null; const t = toScene(x, y, heightAt(x, y)); controls.target.copy(t); camera.position.copy(t.clone().add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(dist, pol, az)))); controls.update(); placeTrees(true); }, frame: t => { waterUniforms.uTime.value = t || 3; waterMat.uniforms.uTime.value = t || 3; controls.update(); compass.style.transform = `rotate(${controls.getAzimuthalAngle()}rad)`; renderer.render(scene, camera); updateLabels(); }, flood: v => { $('#tFlood').checked = true; toggleFlood(true); $('#flood').value = v; setFlood(v); return $('#floodInfo').innerText; }, base: b => setBase(b), trees: on => treesVisible(on), dens: d => { density = d; placeTrees(true); } };
+window.UFAM3D = { select, ripple: (x, y, a) => addRipple(x, y, a), view: (x, y, dist, pol = 1.1, az = Math.PI * 0.85) => { tween = null; const t = toScene(x, y, heightAt(x, y)); controls.target.copy(t); camera.position.copy(t.clone().add(new THREE.Vector3().setFromSpherical(new THREE.Spherical(dist, pol, az)))); controls.update(); placeTrees(true); }, frame: t => { waterUniforms.uTime.value = t || 3; waterMat.uniforms.uTime.value = t || 3; controls.update(); compass.style.transform = `rotate(${controls.getAzimuthalAngle()}rad)`; renderer.render(scene, camera); updateLabels(); }, flood: v => { $('#tFlood').checked = true; toggleFlood(true); $('#flood').value = v; setFlood(v); return $('#floodInfo').innerText; }, base: b => setBase(b), trees: on => treesVisible(on), dens: d => { density = d; placeTrees(true); } };

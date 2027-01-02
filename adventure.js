@@ -661,6 +661,12 @@ function unbindInput() { for (const [el, ev, fn, opt] of handlers.splice(0)) el.
 function jump() { if (G.pz <= 0.001) { G.vz = 5.2; } }
 
 // ------------------------------------------------------------------ laço do jogo
+function waterY(x, y) { // nível d'água mais próximo (cena) ou null
+  let best = 1e9, z = null;
+  for (const P of G.lines) for (let i = 0; i < P.length; i += 2) { const d = (P[i][0] - x) ** 2 + (P[i][1] - y) ** 2; if (d < best) { best = d; z = P[i][2]; } }
+  return best < 3.2 * 3.2 && z != null ? (z - A.ZB) * A.EXAG : null;
+}
+const moving0 = an => an.sp0 !== undefined ? an.sp0 : true;
 function nearestOnLines(x, y) {
   let best = 1e9;
   for (const P of G.lines) for (let i = 0; i < P.length; i += 2) { const d = (P[i][0] - x) ** 2 + (P[i][1] - y) ** 2; if (d < best) best = d; }
@@ -695,7 +701,15 @@ function update(dt, now) {
     if (performance.now() - G.lastDrag > 1500 && iy > 0.2) { let dy = G.heading - G.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); G.yaw += dy * Math.min(1, dt * 1.2); }
   } else G.walk *= 0.9;
   // pulo
+  const wasAir = G.pz > 0.05;
   G.vz -= 14 * dt; G.pz = Math.max(0, G.pz + G.vz * dt); if (G.pz === 0) G.vz = Math.max(0, G.vz);
+  // ondulações na água: passos dentro do igarapé e queda de um pulo
+  if (A.ripple && inWater) {
+    G.ripT = (G.ripT || 0) - dt;
+    if (wasAir && G.pz === 0) { A.ripple(G.px, G.py, 2.2); G.ripT = 0.25; }
+    else if (il > 0.05 && G.pz < 0.05 && G.ripT <= 0) { A.ripple(G.px, G.py, running ? 1.4 : 0.9); G.ripT = running ? 0.22 : 0.34; }
+    else if (il <= 0.05 && G.ripT <= -1.6) { A.ripple(G.px, G.py, 0.3); G.ripT = 0; }
+  }
   // personagem
   const p = G.player, gy = ground(G.px, G.py);
   p.position.set(G.px, gy + G.pz - (inWater && G.pz < 0.1 ? 0.18 : 0), -G.py);
@@ -743,7 +757,8 @@ function update(dt, now) {
         const th = Math.atan2(dx, dy); let dh = th - an.h; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); an.h += dh * Math.min(1, dt * 3);
         const stp = Math.min(dl, sp * dt); an.x += Math.sin(an.h) * stp; an.y += Math.cos(an.h) * stp;
       }
-      an.m.position.set(an.x, ground(an.x, an.y) + (nearestOnLines(an.x, an.y) < 2.5 ? 0.06 : 0), -an.y); an.m.rotation.y = -an.h;
+      { const gy2 = ground(an.x, an.y), wy = waterY(an.x, an.y); an.m.position.set(an.x, wy != null ? Math.max(gy2, wy - 0.12) : gy2, -an.y); }
+      if (moving0(an) && waterY(an.x, an.y) != null && Math.random() < dt * 2.5) A.ripple && A.ripple(an.x, an.y, 0.8); an.m.rotation.y = -an.h;
       const moving = dl > 0.4;
       if (d < 70) {
         an.ph = (an.ph || 0) + dt * (moving ? sp * 2.6 : 0.8);
