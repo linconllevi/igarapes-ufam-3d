@@ -425,14 +425,43 @@ diffuseColor.rgb *= 0.62 + 0.75 * smoothstep(0.2, 0.85, lf);`);
 };
 const plantMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
 const trunkMat = new THREE.MeshLambertMaterial({ color: '#6b5a48' });
+function trunkGeo(buttress) {
+  const SEG = 14, ys = [0, 0.01, 0.025, 0.045, 0.07, 0.1, 0.14, 0.2, 0.3, 0.45, 0.6, 0.78, 1];
+  const pos = [], uv = [], idx = [];
+  for (let j = 0; j < ys.length; j++) {
+    const y = ys[j];
+    for (let i = 0; i <= SEG; i++) {
+      const t = i / SEG * Math.PI * 2;
+      let r = 1 - 0.42 * y; // afina para cima
+      r *= 1 + 0.05 * Math.sin(t * 3 + y * 9) + 0.03 * Math.sin(t * 7 - y * 17); // irregularidade
+      if (buttress) {
+        const fin = Math.pow(Math.max(0, Math.cos(t * 2.5 + 0.6)), 4) + 0.6 * Math.pow(Math.max(0, Math.cos(t * 2.5 + 2.2)), 6);
+        r += (2.6 * fin + 0.35) * Math.exp(-y / 0.07);
+      } else r += 0.25 * Math.exp(-y / 0.03);
+      const bend = 0.12 * Math.sin(y * 2.6), x = Math.cos(t) * r + bend, z = Math.sin(t) * r;
+      pos.push(x, y, z); uv.push(i / SEG, y);
+    }
+  }
+  for (let j = 0; j < ys.length - 1; j++) for (let i = 0; i < SEG; i++) {
+    const a = j * (SEG + 1) + i, b = a + SEG + 1;
+    idx.push(a, a + 1, b, a + 1, b + 1, b);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+const BARKC = ['#f2efe6', '#d9cbb8', '#c9a98e', '#b8a48c', '#e6e3d2', '#a99c8a', '#cfd2bc'].map(c => new THREE.Color(c));
+const FLUSH = ['#b5c24a', '#c98a4a', '#d8c23a', '#9a6b8e'].map(c => new THREE.Color(c));
+const _bc = new THREE.Color();
 function buildTrees(buf) {
   TREES = new Float32Array(buf); NT = TREES.length / 8;
   const count = new Array(8).fill(0); for (let k = 0; k < NT; k++) count[TREES[k * 8 + 6]]++;
   const mk = (geo, mat, n) => { const m = new THREE.InstancedMesh(geo, mat, Math.max(1, n)); m.count = 0; m.frustumCulled = false; scene.add(m); return m; };
   for (let k = 0; k < 4; k++) treeSets[k] = { close: mk(crownGeo(k, true, 2), crownMat, count[k]), near: mk(crownGeo(k, true, 1), crownMat, count[k]), far: mk(crownGeo(k, false), crownMat, count[k]) };
   for (let k = 4; k < 8; k++) treeSets[k] = { near: mk(plantGeo(k), plantMat, count[k]) };
-  const tg = new THREE.CylinderGeometry(0.6, 1, 1, 6, 1, true); tg.translate(0, 0.5, 0);
-  treeSets.trunk = mk(tg, trunkMat, count[0] + count[1] + count[2] + count[3]);
+  // troncos: liso (levemente torto) e com sapopemas (raízes tabulares das árvores grandes)
+  const nT = count[0] + count[1] + count[2] + count[3];
+  treeSets.trunk = { near: mk(trunkGeo(false), trunkMat, nT), close: mk(trunkGeo(true), trunkMat, nT) };
   placeTrees(true);
 }
 const _o = new THREE.Object3D(), _c = new THREE.Color(), _palm = new THREE.Color('#5d8f3c');
@@ -444,7 +473,7 @@ function placeTrees(force) {
   if (!force && lastPlace && lastPlace.distanceTo(cam) < 25) return;
   lastPlace = cam.clone();
   const keep = DENS[density], near2 = NEAR * NEAR;
-  const idx = {}; for (const k in treeSets) { if (k === 'trunk') { treeSets.trunk.count = 0; continue; } treeSets[k].near.count = 0; if (treeSets[k].far) treeSets[k].far.count = 0; if (treeSets[k].close) treeSets[k].close.count = 0; }
+  const idx = {}; for (const k in treeSets) { treeSets[k].near.count = 0; if (treeSets[k].far) treeSets[k].far.count = 0; if (treeSets[k].close) treeSets[k].close.count = 0; }
   let it = 0;
   for (let k = 0; k < NT; k++) {
     const kind = TREES[k * 8 + 6];
@@ -453,18 +482,23 @@ function placeTrees(force) {
     const base = (z - ZB) * EXAG - 0.4;
     _c.setRGB(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, THREE.SRGBColorSpace);
     _c.multiplyScalar(1.75).lerp(LEAF[k % 5], 0.3);
+    const hv = (k * 0.7548776) % 1, hv2 = (k * 0.5698403) % 1; // variação por árvore
+    _c.multiplyScalar(0.8 + 0.4 * hv2);
+    if (kind < 4 && hv < 0.025) _c.lerp(FLUSH[k % 4], 0.55); // copas com folhas novas / floridas
     const dx = x - cam.x, dz = -y - cam.z, dy = base - cam.y, d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > TREE_MAX2) continue;
     const set = treeSets[kind];
     if (kind < 4) {
       const isNear = d2 < near2, m = d2 < CLOSE2 ? set.close : isNear ? set.near : set.far, rr = r * 1.22, ry = kind === 3 ? 0.62 : kind === 1 ? 1.15 : 0.95;
       const cy = base + h - rr * ry * 0.7;
-      _o.position.set(x, cy, -y); _o.rotation.set(0, rot, 0); _o.scale.set(rr, rr * ry, rr * (0.9 + (rot % 0.2))); _o.updateMatrix();
+      _o.position.set(x, cy, -y); _o.rotation.set(0, rot, 0); _o.scale.set(rr * (0.9 + 0.2 * hv), rr * ry * (0.82 + 0.36 * hv2), rr * (0.9 + (rot % 0.2))); _o.updateMatrix();
       m.setMatrixAt(m.count, _o.matrix); m.setColorAt(m.count, _c); m.count++;
       if (isNear) {
         const tr = kind === 3 ? 0.95 : 0.4 + r * 0.035;
-        _o.position.set(x, base, -y); _o.rotation.set(0, 0, 0); _o.scale.set(tr, cy - base, tr); _o.updateMatrix();
-        treeSets.trunk.setMatrixAt(treeSets.trunk.count++, _o.matrix);
+        const tm = (kind === 3 || r > 8.2) && hv2 > 0.2 ? treeSets.trunk.close : treeSets.trunk.near;
+        _o.position.set(x, base, -y); _o.rotation.set((hv - 0.5) * 0.06, rot * 3.7, (hv2 - 0.5) * 0.06); _o.scale.set(tr, cy - base, tr); _o.updateMatrix();
+        _bc.copy(BARKC[k % 7]).multiplyScalar(0.85 + 0.25 * hv);
+        tm.setMatrixAt(tm.count, _o.matrix); tm.setColorAt(tm.count, _bc); tm.count++;
       }
     } else {
       const s = h / REFH[kind];
@@ -474,13 +508,13 @@ function placeTrees(force) {
     }
   }
   for (const k in treeSets) {
-    const list = k === 'trunk' ? [treeSets.trunk] : [treeSets[k].close, treeSets[k].near, treeSets[k].far].filter(Boolean);
+    const list = [treeSets[k].close, treeSets[k].near, treeSets[k].far].filter(Boolean);
     for (const m of list) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
   }
 }
 let placeTimer = null;
 controls.addEventListener('change', () => { clearTimeout(placeTimer); placeTimer = setTimeout(() => placeTrees(false), 180); });
-function treesVisible(on) { for (const k in treeSets) { if (k === 'trunk') treeSets.trunk.visible = on; else { for (const m of [treeSets[k].close, treeSets[k].near, treeSets[k].far]) if (m) m.visible = on; } } }
+function treesVisible(on) { for (const k in treeSets) for (const m of [treeSets[k].close, treeSets[k].near, treeSets[k].far]) if (m) m.visible = on; }
 
 /* =================================================================== igarapés */
 let DATA, streams = [], selected = null, hovered = null;
@@ -815,48 +849,35 @@ const ADVAPI = {
 };
 // chão de floresta (serapilheira) gerado por código, usado no modo aventura
 let litterMat = null, advSaved = null;
+// chão e casca do modo aventura: texturas fotorrealistas geradas no Tripo AI (data/adv)
+const texLoader = new THREE.TextureLoader();
+function advTex(url, srgb, rx, ry) {
+  const t = texLoader.load(url); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = MAXANI;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.repeat.set(rx || 1, ry || 1); return t;
+}
 function makeLitter() {
-  const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d');
-  x.fillStyle = '#463a2b'; x.fillRect(0, 0, 512, 512);
-  const pal = ['#6a4e34', '#755a3c', '#5c4430', '#86684a', '#4a3a28', '#7d6a48', '#574632', '#8f7452', '#56603a', '#3f4a2c'];
-  let seed = 7; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let i = 0; i < 1900; i++) {
-    const px = r() * 512, py = r() * 512, w = 5 + r() * 13, h = w * (0.35 + r() * 0.25), a = r() * Math.PI;
-    for (const [ox, oy] of [[0, 0], [512, 0], [-512, 0], [0, 512], [0, -512]]) {
-      x.save(); x.translate(px + ox, py + oy); x.rotate(a);
-      x.fillStyle = pal[Math.floor(r() * (i % 9 === 0 ? 10 : 8))]; x.globalAlpha = 0.75 + r() * 0.25;
-      x.beginPath(); x.ellipse(0, 0, w, h, 0, 0, Math.PI * 2); x.fill();
-      x.strokeStyle = 'rgba(30,20,10,.35)'; x.lineWidth = 0.8; x.beginPath(); x.moveTo(-w, 0); x.lineTo(w, 0); x.stroke();
-      x.restore();
-    }
-  }
-  x.globalAlpha = 1; x.strokeStyle = 'rgba(40,28,16,.7)';
-  for (let i = 0; i < 60; i++) { x.lineWidth = 1 + r() * 2; x.beginPath(); const px = r() * 512, py = r() * 512, a = r() * 6.28, l = 15 + r() * 40; x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke(); }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set((META.R - META.L) / 4, (META.T - META.B) / 4); t.anisotropy = MAXANI;
-  const m = new THREE.MeshLambertMaterial({ map: t });
-  // variação de grande escala para quebrar a repetição da textura
+  const m = new THREE.MeshLambertMaterial({ map: advTex('data/adv/litter.jpg', true), normalMap: advTex('data/adv/litter_n.jpg', false), normalScale: new THREE.Vector2(1.1, 1.1) });
+  // UV pelo plano (metros): 1 ladrilho = 2,4 m; duas amostras giradas misturadas por ruído para não repetir
   m.onBeforeCompile = sh => {
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vGW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGW = position.xz;');
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vGW;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGW = position.xz;\nvMapUv = position.xz / 2.4;\nvNormalMapUv = vMapUv;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 varying vec2 vGW;
 float gh(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
 float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i),gh(i+vec2(1,0)),f.x),mix(gh(i+vec2(0,1)),gh(i+vec2(1,1)),f.x),f.y); }`)
-      .replace('#include <map_fragment>', `#include <map_fragment>
-float big = gn(vGW * 0.06) * 0.6 + gn(vGW * 0.21) * 0.4;
-diffuseColor.rgb *= 0.72 + 0.5 * big;
-diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.85, 1.0, 0.8), smoothstep(0.55, 0.8, gn(vGW * 0.11 + 7.)));`);
+      .replace('#include <map_fragment>', `
+vec2 uA = vMapUv;
+vec2 uB = mat2(0.62, -0.78, 0.78, 0.62) * (vGW / 3.1) + vec2(0.37, 0.71);
+vec3 cA = texture2D(map, uA).rgb, cB = texture2D(map, uB).rgb;
+float w = smoothstep(0.3, 0.7, gn(vGW * 0.35) * 0.7 + gn(vGW * 1.1) * 0.3);
+diffuseColor.rgb *= mix(cA, cB, w);
+float big = gn(vGW * 0.05) * 0.6 + gn(vGW * 0.19) * 0.4;
+diffuseColor.rgb *= 0.78 + 0.42 * big;
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.82, 1.0, 0.78), smoothstep(0.55, 0.8, gn(vGW * 0.09 + 7.)));`);
   };
   return m;
 }
-function makeBark() {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 512; const x = c.getContext('2d');
-  x.fillStyle = '#8b8175'; x.fillRect(0, 0, 256, 512);
-  let seed = 11; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let i = 0; i < 380; i++) { x.fillStyle = ['#6f6559', '#9d9487', '#5f574c', '#a9a295', '#7b7266'][Math.floor(r() * 5)]; x.globalAlpha = 0.5 + r() * 0.5; x.fillRect(r() * 256, r() * 512, 2 + r() * 5, 20 + r() * 90); }
-  for (let i = 0; i < 70; i++) { x.fillStyle = ['#b9c2a2', '#cfd3c0', '#9fae8a', '#d8d2b8'][Math.floor(r() * 4)]; x.globalAlpha = 0.35 + r() * 0.4; x.beginPath(); x.ellipse(r() * 256, r() * 512, 6 + r() * 22, 4 + r() * 14, r() * 3, 0, 7); x.fill(); }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 5); return t;
-}
+function makeBark() { return { map: advTex('data/adv/bark.jpg', true, 2, 5), normalMap: advTex('data/adv/bark_n.jpg', false, 2, 5) }; }
 const streamAdvMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   uniforms: { uTime: { value: 0 }, uSun: { value: new THREE.Vector3(-60, 110, -45).normalize() } },
@@ -892,12 +913,12 @@ function advEnter() {
   for (const k in lines) lines[k].visible = false;
   // sombras e casca das árvores
   if (!barkTex) barkTex = makeBark();
-  trunkMat.map = barkTex; trunkMat.color.set('#ffffff');
+  trunkMat.map = barkTex.map; trunkMat.normalMap = barkTex.normalMap; trunkMat.color.set('#ffffff');
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   sun.castShadow = true; const S = sun.shadow; S.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
   Object.assign(S.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 400 }); S.camera.updateProjectionMatrix(); S.bias = -0.0006; S.normalBias = 0.6;
   scene.add(sun.target);
-  for (const k in treeSets) { const arr = k === 'trunk' ? [treeSets.trunk] : [treeSets[k].close, treeSets[k].near].filter(Boolean); arr.forEach(m => m.castShadow = true); }
+  for (const k in treeSets) { const arr = [treeSets[k].close, treeSets[k].near].filter(Boolean); arr.forEach(m => m.castShadow = true); }
   for (const m of [crownMat, plantMat, trunkMat, litterMat]) m.needsUpdate = true;
   TREE_MAX2 = 460 * 460;
   if (water) water.visible = false;
@@ -910,9 +931,9 @@ function advEnter() {
 function advExit() {
   if (!advSaved) return;
   chunks.forEach((m, i) => { m.material = advSaved.mats[i]; m.receiveShadow = false; });
-  renderer.shadowMap.enabled = false; sun.castShadow = false; trunkMat.map = null; trunkMat.color.set('#6b5a48');
+  renderer.shadowMap.enabled = false; sun.castShadow = false; trunkMat.map = null; trunkMat.normalMap = null; trunkMat.color.set('#6b5a48');
   sun.position.set(-1400, 2600, -1100); sun.target.position.set(0, 0, 0);
-  for (const k in treeSets) { const arr = k === 'trunk' ? [treeSets.trunk] : [treeSets[k].close, treeSets[k].near].filter(Boolean); arr.forEach(m => m.castShadow = false); }
+  for (const k in treeSets) { const arr = [treeSets[k].close, treeSets[k].near].filter(Boolean); arr.forEach(m => m.castShadow = false); }
   for (const m of [crownMat, plantMat, trunkMat]) m.needsUpdate = true;
   TREE_MAX2 = Infinity;
   for (const k in lines) lines[k].visible = advSaved.lines[k];
